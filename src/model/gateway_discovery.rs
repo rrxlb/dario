@@ -209,6 +209,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn gateway_discovery_rejects_a_different_port_before_connecting() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let api = crate::api::ApiClient::feedback_test_client("http://127.0.0.1:9".into());
+        let result = api.gateway_models(&base, Duration::from_secs(5)).await;
+        assert_eq!(result, Err("skipped: gateway does not match credential origin".to_string()));
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    #[tokio::test]
     async fn the_gateway_is_asked_for_its_models_without_following_redirects() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -233,7 +244,7 @@ mod tests {
             }
             heads
         });
-        let api = crate::api::ApiClient::feedback_test_client("http://127.0.0.1:9".into());
+        let api = crate::api::ApiClient::feedback_test_client(format!("http://{address}"));
         let base = format!("http://{address}/");
         let limit = Duration::from_secs(5);
         let body = api.gateway_models(&base, limit).await.unwrap();
