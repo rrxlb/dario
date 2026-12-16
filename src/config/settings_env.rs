@@ -203,7 +203,7 @@ const TOOL_TLS: &[&str] = &[
     "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG",
 ];
 
-fn host_channel(upper: &str) -> bool {
+pub(super) fn host_channel(upper: &str) -> bool {
     let git_config_pair = ["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"]
         .iter()
         .any(|prefix| upper.strip_prefix(prefix).is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())));

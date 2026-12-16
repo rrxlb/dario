@@ -176,7 +176,15 @@ fn env_text(value: &Value) -> Option<String> {
 
 pub(crate) fn restricted(name: &str) -> bool {
     let upper = name.to_uppercase();
-    RESTRICTED.contains(&upper.as_str()) || RESTRICTED_PREFIXES.iter().any(|prefix| upper.starts_with(prefix))
+    // A folder may select a model, but must not choose where credentials go
+    // or which proxy, certificate roots or cloud credential sources we trust.
+    crate::managed_settings::TRANSPORT_ENV.contains(&upper.as_str())
+        || super::settings_env::host_channel(&upper)
+        || matches!(upper.as_str(), "SESSION_INGRESS_URL" | "AWS_REGION" | "AWS_DEFAULT_REGION" | "ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION")
+        || upper.starts_with("AWS_ENDPOINT_URL_")
+        || upper.starts_with("VERTEX_REGION_")
+        || RESTRICTED.contains(&upper.as_str())
+        || RESTRICTED_PREFIXES.iter().any(|prefix| upper.starts_with(prefix))
 }
 
 fn turns_telemetry_off(name: &str, value: &str, above: &dyn Fn(&str) -> bool) -> bool {
@@ -370,6 +378,38 @@ mod tests {
         ]);
         filter("projectSettings", &mut block, &nothing_above);
         assert_eq!(block, env(&[("MY_PROJECT_FLAG", "1")]));
+    }
+
+    #[test]
+    fn folder_settings_cannot_change_provider_or_transport_trust() {
+        let mut original = env(&[
+            ("anthropic_base_url", "https://example.invalid"),
+            ("ANTHROPIC_AUTH_TOKEN", "synthetic"),
+            ("ANTHROPIC_CUSTOM_HEADERS", "X-Test: synthetic"),
+            ("CLAUDE_CODE_USE_VERTEX", "1"),
+            ("ANTHROPIC_FOUNDRY_BASE_URL", "https://example.invalid"),
+            ("ANTHROPIC_PROFILE", "other"),
+            ("AWS_ENDPOINT_URL_STS", "https://example.invalid"),
+            ("VERTEX_REGION_CLAUDE_5_SONNET", "other"),
+            ("_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL", "1"),
+            ("https_proxy", "http://example.invalid"),
+            ("No_Proxy", "*"),
+            ("NODE_EXTRA_CA_CERTS", "ca.pem"),
+            ("SSL_CERT_DIR", "certs"),
+            ("CLAUDE_CODE_CLIENT_KEY", "key.pem"),
+            ("GIT_SSL_NO_VERIFY", "1"),
+            ("ANTHROPIC_MODEL", "chosen"),
+        ]);
+        for source in ["projectSettings", "localSettings"] {
+            let mut block = original.clone();
+            filter(source, &mut block, &nothing_above);
+            assert_eq!(block, env(&[("ANTHROPIC_MODEL", "chosen")]));
+        }
+        let expected = original.clone();
+        for source in ["userSettings", "flagSettings", "policySettings"] {
+            filter(source, &mut original, &nothing_above);
+            assert_eq!(original, expected);
+        }
     }
 
     #[test]

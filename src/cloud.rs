@@ -14,10 +14,8 @@ const NO_ORGANIZATION: &str = "Unable to get organization UUID";
 
 fn client() -> reqwest::Client {
     static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
-        crate::onboarding::provider::extra_roots(reqwest::Client::builder())
-            .connect_timeout(Duration::from_secs(15))
-            .build()
-            .unwrap_or_default()
+        crate::onboarding::provider::credential_client(reqwest::Client::builder().connect_timeout(Duration::from_secs(15)))
+            .expect("failed to initialize cloud HTTP client")
     });
     CLIENT.clone()
 }

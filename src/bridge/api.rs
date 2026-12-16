@@ -18,9 +18,8 @@ pub fn user_agent() -> String {
 
 pub fn client() -> reqwest::Client {
     static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
-        super::proxy::configure(crate::onboarding::provider::extra_roots(reqwest::Client::builder()), Duration::from_secs(15))
-            .build()
-            .unwrap_or_default()
+        let builder = super::proxy::configure(reqwest::Client::builder(), Duration::from_secs(15));
+        crate::onboarding::provider::credential_client(builder).expect("failed to initialize bridge HTTP client")
     });
     CLIENT.clone()
 }

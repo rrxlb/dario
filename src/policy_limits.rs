@@ -1543,8 +1543,9 @@ fn permanent(status: Option<u16>) -> bool {
 
 async fn fetch_once(client: &reqwest::Client, checksum: Option<&str>, auth: &Auth) -> (Result<Answer, Failure>, bool) {
     let mut federated = None;
+    let base = base_url();
     if auth.api_key.is_none() && auth.wif.is_some() {
-        match crate::wif::endpoint_headers(client, &crate::wif::session_entrypoint(), auth.api_key_helper.is_some()).await {
+        match crate::wif::endpoint_headers(client, &crate::wif::session_entrypoint(), auth.api_key_helper.is_some(), &base).await {
             Some(Ok(headers)) => {
                 state().wif.recheck();
                 federated = Some(Credential::Headers(headers));
@@ -1562,7 +1563,7 @@ async fn fetch_once(client: &reqwest::Client, checksum: Option<&str>, auth: &Aut
         return (Err(Failure { code: ErrorCode::AuthFailed, status: None, skip_retry: true }), false);
     };
     let mut request = client
-        .get(format!("{}{POLICY_PATH}", base_url()))
+        .get(format!("{base}{POLICY_PATH}"))
         .header("accept", "application/json, text/plain, */*")
         .header("user-agent", format!("claude-code/{VERSION}"))
         .header("cache-control", "no-cache")
