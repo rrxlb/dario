@@ -181,6 +181,15 @@ pub(crate) fn profile_base_url() -> Option<String> {
     config.get("base_url").and_then(Value::as_str).map(str::trim).filter(|url| !url.is_empty()).map(str::to_string)
 }
 
+pub(crate) fn credential_base() -> String {
+    let configured = if precedence() == Some(Precedence::EnvQuad) {
+        env_trimmed("ANTHROPIC_BASE_URL")
+    } else {
+        profile_base_url()
+    };
+    configured.unwrap_or_else(|| DEFAULT_BASE_URL.to_string())
+}
+
 fn io_message(error: &std::io::Error, path: &Path) -> String {
     io_message_for(error, "open", path)
 }
@@ -415,7 +424,7 @@ fn profile_config() -> Result<Option<Config>, Error> {
     Ok(Some(Config {
         organization_id: text(parsed.get("organization_id")).or_else(|| env_trimmed("ANTHROPIC_ORGANIZATION_ID")),
         workspace_id: text(parsed.get("workspace_id")).or_else(|| env_trimmed("ANTHROPIC_WORKSPACE_ID")),
-        base_url: text(parsed.get("base_url")).or_else(|| env_trimmed("ANTHROPIC_BASE_URL")),
+        base_url: text(parsed.get("base_url")),
         federation_rule_id: text(authentication.get("federation_rule_id"))
             .filter(|rule| !rule.is_empty())
             .or_else(|| env_trimmed("ANTHROPIC_FEDERATION_RULE_ID"))
@@ -541,8 +550,10 @@ fn resolve(http: &reqwest::Client, user_agent: &str) -> Result<Option<Setup>, Er
         _ => profile_config()?,
     };
     let Some(config) = config else { return Ok(None) };
-    let base = env_raw("ANTHROPIC_BASE_URL").or_else(|| config.base_url.clone().filter(|url| !url.is_empty()));
-    let base = base.as_deref().unwrap_or(DEFAULT_BASE_URL);
+    let base = config.base_url.as_deref().map(str::trim).filter(|url| !url.is_empty()).unwrap_or(DEFAULT_BASE_URL);
+    if !crate::api::credential_origin::valid_base(base) {
+        return Err(Error::new("Invalid federation credential endpoint"));
+    }
     let cache = match config.credentials_path.as_ref() {
         Some(path) => Some(PathBuf::from(path)),
         None if precedence == Some(Precedence::EnvQuad) => env_cache_path(&config, base),
@@ -953,6 +964,10 @@ impl Federation {
         });
     }
 
+    pub(crate) fn issued_for(&self, base: &str) -> bool {
+        matches!(self.setup.get(), Some(Ok(Some(setup))) if crate::api::credential_origin::matches(&setup.endpoint, base))
+    }
+
     pub(crate) fn current(&self) -> Option<Result<String, Error>> {
         self.state().last.clone()
     }
@@ -1017,15 +1032,22 @@ fn profile_workspace() -> Option<String> {
     config.get("workspace_id").and_then(Value::as_str).map(str::to_string).or_else(|| env_trimmed("ANTHROPIC_WORKSPACE_ID")).filter(|id| !id.is_empty())
 }
 
-pub(crate) async fn endpoint_headers(http: &reqwest::Client, entrypoint: &str, api_key_helper: bool) -> Option<Result<Vec<(&'static str, String)>, Error>> {
+pub(crate) async fn endpoint_headers(http: &reqwest::Client, entrypoint: &str, api_key_helper: bool, base: &str) -> Option<Result<Vec<(&'static str, String)>, Error>> {
     let kind = active(api_key_helper)?;
     let token = match kind {
         Kind::Federation => {
             let federation = federation();
-            federation.token(http, &user_agent(entrypoint)).await
+            let token = federation.token(http, &user_agent(entrypoint)).await;
+            if token.is_ok() && !federation.issued_for(base) {
+                return Some(Err(Error::new("Federation token origin mismatch")));
+            }
+            token
         }
         Kind::UserOauth => {
             let profile = crate::oauth::profile_token(false)?;
+            if !crate::api::credential_origin::matches(profile.credential_base(), base) {
+                return Some(Err(Error::new("OAuth profile origin mismatch")));
+            }
             if profile.fresh() {
                 Ok(profile.access_token.clone())
             } else {

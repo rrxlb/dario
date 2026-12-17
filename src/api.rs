@@ -14,6 +14,7 @@ pub(crate) mod attribution_project;
 pub(crate) mod ca_certs;
 pub(crate) mod bedrock_profiles;
 mod plugin_counts;
+pub(crate) mod credential_origin;
 pub(crate) mod custom_headers_helper;
 pub(crate) mod lane;
 mod sdk_log;
@@ -1800,6 +1801,7 @@ struct Credential {
     api_key_helper: Option<String>,
     interactive: bool,
     profile_base_url: Option<String>,
+    gateway_base_url: Option<String>,
 }
 
 impl Credential {
@@ -1827,6 +1829,7 @@ impl Credential {
             ..Credential::default()
         };
         if let Some(auth) = crate::gateway_signin::held() {
+            credential.gateway_base_url = Some(auth.url.clone());
             credential.auth = Some(Auth::Bearer(auth.jwt.clone()));
             return Ok(credential);
         }
@@ -1891,16 +1894,47 @@ impl Credential {
 
     fn profile_auth(&mut self) -> Option<Auth> {
         let auth = match crate::wif::active(false)? {
-            crate::wif::Kind::Federation => Auth::Federated(crate::wif::federation()),
+            crate::wif::Kind::Federation => {
+                self.profile_base_url = Some(crate::wif::credential_base());
+                Auth::Federated(crate::wif::federation())
+            }
             crate::wif::Kind::UserOauth => {
                 let profile = crate::oauth::profile_token(false)?;
                 self.profile = true;
+                self.profile_base_url = Some(profile.credential_base().to_string());
                 Auth::Bearer(profile.access_token)
             }
         };
         self.oauth_bearer = true;
-        self.profile_base_url = crate::wif::profile_base_url();
         Some(auth)
+    }
+
+    fn check_origin(&self, lane: &Lane, base: &str) -> Result<()> {
+        if !lane.uses_session_credential() {
+            return Ok(());
+        }
+        let allowed = if let Some(gateway) = &self.gateway_base_url {
+            matches!(lane, Lane::Gateway) && credential_origin::matches(gateway, base)
+        } else if let Some(profile) = &self.profile_base_url {
+            credential_origin::matches(profile, base)
+        } else if self.managed_key || self.env_oauth {
+            credential_origin::matches(DEFAULT_BASE_URL, base)
+        } else if self.oauth_bearer || self.refreshable {
+            credential_origin::matches(&crate::oauth::endpoints()?.base_api_url, base)
+        } else {
+            match &self.auth {
+                Some(Auth::ApiKey(_)) if self.helper_bearer => self.api_key_helper.as_deref()
+                    .is_some_and(|helper| credential_origin::paired(base, "apiKeyHelper", helper)),
+                Some(Auth::ApiKey(key)) => credential_origin::paired(base, "ANTHROPIC_API_KEY", key),
+                Some(Auth::Bearer(token)) => credential_origin::paired(base, "ANTHROPIC_AUTH_TOKEN", token),
+                Some(Auth::Federated(_)) => false,
+                None => true,
+            }
+        };
+        if !allowed || self.additional_auth_token.as_deref().is_some_and(|token| !credential_origin::paired(base, "ANTHROPIC_AUTH_TOKEN", token)) {
+            bail!("Credential is not valid for this API origin. Configure the custom provider URL and its own credential together.");
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -2464,13 +2498,11 @@ fn network_failure_text(error: &SendError) -> String {
     }
 }
 
-fn api_http_client(keep_alive: bool, no_redirect: bool) -> Result<reqwest::Client> {
+fn api_http_client(keep_alive: bool) -> Result<reqwest::Client> {
     let mut http = crate::onboarding::provider::extra_roots(reqwest::Client::builder())
         .timeout(Duration::from_secs(600))
-        .connect_timeout(Duration::from_secs(20));
-    if no_redirect {
-        http = http.redirect(reqwest::redirect::Policy::none());
-    }
+        .connect_timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none());
     if !keep_alive {
         http = http.pool_max_idle_per_host(0);
     }
@@ -2513,13 +2545,13 @@ fn note_stale_connection(error: &SendError) {
 
 fn keep_alive_disabled_client() -> Option<&'static reqwest::Client> {
     KEEP_ALIVE_DISABLED_BY.get()?;
-    FRESH_SOCKET_CLIENT.get_or_init(|| api_http_client(false, false).ok()).as_ref()
+    FRESH_SOCKET_CLIENT.get_or_init(|| api_http_client(false).ok()).as_ref()
 }
 
 fn helper_http_client() -> Result<&'static reqwest::Client, SendError> {
     use std::sync::LazyLock;
-    static NORMAL: LazyLock<Result<reqwest::Client>> = LazyLock::new(|| api_http_client(true, true));
-    static FRESH: LazyLock<Result<reqwest::Client>> = LazyLock::new(|| api_http_client(false, true));
+    static NORMAL: LazyLock<Result<reqwest::Client>> = LazyLock::new(|| api_http_client(true));
+    static FRESH: LazyLock<Result<reqwest::Client>> = LazyLock::new(|| api_http_client(false));
     let slot = if KEEP_ALIVE_DISABLED_BY.get().is_none() { &NORMAL } else { &FRESH };
     slot.as_ref().map_err(|_| SendError::Helper("Failed to build a no-redirect HTTP client for customHeadersHelper"))
 }
@@ -3309,8 +3341,12 @@ impl ApiClient {
             .or_else(|| credential.profile_base_url.clone());
         let lane = Lane::resolve(&model);
         let base_url = lane.base_url(configured.as_deref()).trim_end_matches('/').to_string();
+        if lane.refusal().is_none() && !credential_origin::valid_base(&base_url) {
+            bail!("API base URL requires HTTPS (or HTTP on loopback), without credentials, query or fragment.");
+        }
+        credential.check_origin(&lane, &base_url)?;
         transport::report_invalid_proxy();
-        let http = api_http_client(true, false)?;
+        let http = api_http_client(true)?;
         repair::select_provider(lane.name());
         Ok(ApiClient {
             http,
@@ -3384,6 +3420,9 @@ impl ApiClient {
         limit: Duration,
         signing: Option<(&[u8], Option<&str>)>,
     ) -> Result<reqwest::Response, SendError> {
+        if self.lane.uses_session_credential() && !credential_origin::matches(&self.base_url, request.url().as_str()) {
+            return Err(SendError::Helper("Request does not match credential origin"));
+        }
         let helper = custom_headers_helper::model().await;
         let client = if helper.is_some() {
             helper_http_client()?
@@ -3621,6 +3660,7 @@ impl ApiClient {
             (credential.api_key_helper.clone(), credential.interactive)
         };
         let next = Credential::resolve(helper.as_deref(), interactive)?;
+        next.check_origin(&self.lane, &self.base_url)?;
         *self.credential() = next;
         // A sign-in may switch accounts: the old account's grace zone ends.
         crate::quota_state::reset_grace();
@@ -3667,8 +3707,10 @@ impl ApiClient {
 
     async fn ensure_fresh(&self) {
         if matches!(self.lane, Lane::Gateway) && crate::gateway_signin::held().is_some() {
-            if let Ok(Some((_, jwt))) = crate::gateway_signin::refresh::bearer().await {
-                self.credential().auth = Some(Auth::Bearer(jwt));
+            if let Ok(Some((base, jwt))) = crate::gateway_signin::refresh::bearer().await {
+                if credential_origin::matches(&base, &self.base_url) {
+                    self.credential().auth = Some(Auth::Bearer(jwt));
+                }
             }
             return;
         }
@@ -3679,6 +3721,9 @@ impl ApiClient {
         if self.credential().profile {
             let _guard = self.refresh_lock.lock().await;
             let Some(profile) = crate::oauth::profile_token(false) else { return };
+            if !credential_origin::matches(profile.credential_base(), &self.base_url) {
+                return;
+            }
             let token = if profile.fresh() { Some(profile.access_token.clone()) } else { profile.refresh().await.ok() };
             if let Some(token) = token {
                 self.credential().auth = Some(Auth::Bearer(token));
@@ -3691,8 +3736,15 @@ impl ApiClient {
         let _guard = self.refresh_lock.lock().await;
         if crate::oauth::refresh_stored(false).await {
             if let Some(stored) = crate::oauth::load() {
-                self.credential().auth = Some(Auth::Bearer(stored.access_token));
+                self.adopt_stored_token(stored.access_token);
             }
+        }
+    }
+
+    fn adopt_stored_token(&self, token: String) {
+        let mut credential = self.credential();
+        if credential.refreshable && crate::oauth::endpoints().is_ok_and(|e| credential_origin::matches(&e.base_api_url, &self.base_url)) {
+            credential.auth = Some(Auth::Bearer(token));
         }
     }
 
@@ -3736,9 +3788,12 @@ impl ApiClient {
         &self.base_url
     }
 
-    pub(crate) async fn feedback_request(&self, body: Vec<u8>) -> Result<reqwest::Response, reqwest::Error> {
+    pub(crate) async fn feedback_request(&self, body: Vec<u8>) -> Result<reqwest::Response, SendError> {
         self.ensure_fresh().await;
-        let base = if cfg!(test) { self.base_url.clone() } else { crate::oauth::endpoints().map_or_else(|_| self.base_url.clone(), |endpoints| endpoints.base_api_url) };
+        let base = if cfg!(test) { self.base_url.clone() } else { crate::oauth::endpoints().map_err(|_| SendError::Helper("Invalid OAuth endpoint"))?.base_api_url };
+        if !self.lane.uses_session_credential() || !credential_origin::matches(&self.base_url, &base) {
+            return Err(SendError::Helper("Feedback endpoint does not match credential origin"));
+        }
         let mut request = self.http.post(format!("{base}/api/claude_cli_feedback"))
             .header("content-type", "application/json")
             .timeout(std::time::Duration::from_secs(30))
@@ -3755,14 +3810,14 @@ impl ApiClient {
                     }
                 },
                 Some(Auth::Bearer(token)) => request.bearer_auth(token),
-                Some(Auth::Federated(federation)) => match federation.current() {
+                Some(Auth::Federated(federation)) => match federation.current().filter(|_| federation.issued_for(&base)) {
                     Some(Ok(token)) => request.bearer_auth(token),
                     _ => request,
                 },
                 None => request,
             };
         }
-        request.send().await
+        request.send().await.map_err(SendError::Http)
     }
 
     #[cfg(test)]
@@ -3932,6 +3987,9 @@ impl ApiClient {
     }
 
     pub(crate) async fn gateway_models(&self, base: &str, timeout: Duration) -> std::result::Result<Value, String> {
+        if !self.lane.uses_session_credential() || !credential_origin::matches(&self.base_url, base) {
+            return Err("skipped: gateway does not match credential origin".to_string());
+        }
         let (bearer, key) = {
             let credential = self.credential();
             match &credential.auth {
@@ -4061,7 +4119,7 @@ impl ApiClient {
                 if let Some(token) = bearer {
                     if crate::oauth::recover_refused(&token).await {
                         if let Some(stored) = crate::oauth::load() {
-                            self.credential().auth = Some(Auth::Bearer(stored.access_token));
+                            self.adopt_stored_token(stored.access_token);
                         }
                         refreshed = true;
                         continue;
@@ -4174,15 +4232,14 @@ impl ApiClient {
                 // The caller's beta list leads with `oauth-2025-04-20`.
                 Some(Auth::Bearer(token)) => put_header(&mut headers, "authorization", format!("Bearer {token}")),
                 Some(Auth::Federated(federation)) => {
-                    if let Some(Ok(token)) = federation.current() {
+                    if let Some(Ok(token)) = federation.current().filter(|_| federation.issued_for(&self.base_url)) {
                         put_header(&mut headers, "authorization", format!("Bearer {token}"));
                     }
                 }
                 None => {}
             }
         } else {
-            // A provider lane carries its own credential; the session's key
-            // only rides beside Vertex's.
+            // Provider lanes carry their own credentials.
             drop(credential);
             self.lane_auth(&mut headers, custom_header_defined(custom, "x-api-key"));
         }
@@ -4199,7 +4256,9 @@ impl ApiClient {
                 .passes_env_api_key()
                 .then(|| std::env::var("ANTHROPIC_API_KEY").ok())
                 .flatten()
-                .filter(|key| !key.trim().is_empty())
+                .filter(|key| !key.trim().is_empty() && credential_origin::paired_at(
+                    "ANTHROPIC_VERTEX_BASE_URL", &self.base_url, "ANTHROPIC_API_KEY", key,
+                ))
         });
         if let Some(key) = key {
             if !custom_api_key {
@@ -4801,7 +4860,7 @@ impl ApiClient {
         let remote = crate::env_registry::env_bool("CLAUDE_CODE_REMOTE");
         match renewal.settle(sent, outcome, stored.as_ref().map(|stored| stored.access_token.as_str()), remote, store_hint) {
             Ok(Some(token)) => {
-                self.credential().auth = Some(Auth::Bearer(token));
+                self.adopt_stored_token(token);
                 Ok(true)
             }
             Ok(None) => Ok(true),
@@ -7076,6 +7135,9 @@ impl ApiClient {
 
     async fn count_tokens_at(&self, url: &str, body: &Value, scope: Option<&RequestScope>, betas: &str, timeout: &str) -> Result<u64> {
         let session_id = self.scope_session(scope)?;
+        if self.lane.uses_session_credential() && !credential_origin::matches(&self.base_url, url) {
+            bail!("Token count request does not match credential origin");
+        }
         self.ensure_fresh().await;
         self.require_auth()?;
         for attempt in 0..=2 {
@@ -10304,6 +10366,56 @@ mod custom_headers_tests {
     }
 
     #[test]
+    fn stored_credentials_are_bound_to_their_own_origin() {
+        for credential in [
+            Credential { auth: Some(Auth::ApiKey("synthetic".into())), managed_key: true, ..Credential::default() },
+            Credential { auth: Some(Auth::Bearer("synthetic".into())), env_oauth: true, ..Credential::default() },
+        ] {
+            assert!(credential.check_origin(&Lane::FirstParty, DEFAULT_BASE_URL).is_ok());
+            assert!(credential.check_origin(&Lane::FirstParty, "https://other.invalid").is_err());
+            assert!(credential.check_origin(&Lane::Gateway, "http://127.0.0.1:8090").is_err());
+        }
+        let profile = Credential {
+            auth: Some(Auth::Bearer("synthetic".into())),
+            profile_base_url: Some("https://profile.invalid".into()),
+            profile: true,
+            ..Credential::default()
+        };
+        assert!(profile.check_origin(&Lane::FirstParty, "https://profile.invalid:443/path").is_ok());
+        assert!(profile.check_origin(&Lane::FirstParty, DEFAULT_BASE_URL).is_err());
+    }
+
+    #[tokio::test]
+    async fn model_and_oauth_clients_do_not_replay_redirected_requests() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        for client in [api_http_client(true).unwrap(), api_http_client(false).unwrap(), crate::oauth::sign_in_client().unwrap()] {
+            let source = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/start", source.local_addr().unwrap());
+            let destination = target.local_addr().unwrap();
+            let responder = tokio::spawn(async move {
+                let (mut socket, _) = source.accept().await.unwrap();
+                let mut bytes = [0; 4096];
+                let mut used = 0;
+                while !bytes[..used].windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = socket.read(&mut bytes[used..]).await.unwrap();
+                    assert!(n > 0);
+                    used += n;
+                }
+                let response = format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{destination}/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                socket.write_all(response.as_bytes()).await.unwrap();
+            });
+            let response = client.post(url).header("x-api-key", "synthetic")
+                .body("refresh_token=synthetic").timeout(Duration::from_secs(5)).send().await.unwrap();
+            assert_eq!(response.status().as_u16(), 307);
+            responder.await.unwrap();
+            assert!(tokio::time::timeout(Duration::from_millis(50), target.accept()).await.is_err());
+        }
+    }
+
+    #[test]
     fn custom_headers_parse_like_the_reference() {
         assert_eq!(
             custom_headers("X-One: a\nX-Two:  b \r\n\r\nno colon\n: novalue\nX-Three:\nX-Url: http://h:1"),
@@ -11229,7 +11341,7 @@ fn read_notification_preferences_local() -> (Option<bool>, Option<bool>) {
     (read("agentPushNotifEnabled"), read("inputNeededNotifEnabled"))
 }
 
-fn notification_prefs_oauth_token() -> Option<String> {
+fn notification_prefs_oauth_token(base: &str) -> Option<String> {
     if crate::config::essential_traffic_only() {
         return None;
     }
@@ -11244,7 +11356,7 @@ fn notification_prefs_oauth_token() -> Option<String> {
     ]
     .iter()
     .any(|var| crate::config::env_flag(var) == Some(true));
-    if third_party {
+    if third_party || !credential_origin::matches(&crate::oauth::endpoints().ok()?.base_api_url, base) {
         return None;
     }
     let stored = crate::oauth::load()?;
@@ -11319,14 +11431,14 @@ pub async fn fetch_notification_preferences(base_url: &str, token: &str) -> Resu
 }
 
 pub fn sync_notification_preferences_background() {
-    let Some(token) = notification_prefs_oauth_token() else {
+    let base_url = notification_prefs_base_url();
+    let Some(token) = notification_prefs_oauth_token(&base_url) else {
         return;
     };
     let (agent_push, input_needed) = read_notification_preferences_local();
     let Some(body) = notification_preferences_patch_body(agent_push, input_needed) else {
         return;
     };
-    let base_url = notification_prefs_base_url();
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         handle.spawn(async move {
             match patch_notification_preferences(&base_url, &token, &body).await {
@@ -11338,8 +11450,8 @@ pub fn sync_notification_preferences_background() {
 }
 
 pub async fn hydrate_notification_preferences() -> Option<NotificationPreferences> {
-    let token = notification_prefs_oauth_token()?;
     let base_url = notification_prefs_base_url();
+    let token = notification_prefs_oauth_token(&base_url)?;
     let prefs = match fetch_notification_preferences(&base_url, &token).await {
         Ok(prefs) => prefs,
         Err(error) => {

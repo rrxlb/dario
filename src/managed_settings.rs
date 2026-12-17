@@ -2261,7 +2261,7 @@ struct Remote {
     eligible: Option<Result<(), Ineligible>>,
 }
 
-const TRANSPORT_ENV: &[&str] = &[
+pub(crate) const TRANSPORT_ENV: &[&str] = &[
     "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "ALL_PROXY", "NPM_CONFIG_HTTPS_PROXY",
     "NPM_CONFIG_HTTP_PROXY", "NPM_CONFIG_PROXY", "NODE_EXTRA_CA_CERTS", "CLAUDE_CODE_CERT_STORE", "CLAUDE_CODE_CLIENT_CERT",
     "CLAUDE_CODE_CLIENT_KEY", "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE", "NODE_TLS_REJECT_UNAUTHORIZED",
@@ -2564,8 +2564,7 @@ async fn fetch_once(client: &reqwest::Client, cached: Option<&str>) -> (Result<A
         Ok(authorized) => authorized,
         Err(failure) => return (Err(failure), None),
     };
-    // Only the pinned gateway client disables redirects. A server-provided
-    // helper must never run to authorize the settings download itself.
+    // A server-provided helper must never authorize the settings download itself.
     let helper = if let Some(auth) = crate::gateway_signin::held() {
         gateway_headers(&auth.url).await
     } else {
@@ -3198,6 +3197,7 @@ fn settings_requests_skip_proxy() -> bool {
 }
 
 pub(crate) fn settings_request_client(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    let builder = builder.redirect(reqwest::redirect::Policy::none());
     if settings_requests_skip_proxy() { builder.no_proxy() } else { builder }
 }
 

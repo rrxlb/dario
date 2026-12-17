@@ -2496,6 +2496,7 @@ async fn fetch_bootstrap_document(print: bool, entrypoint: Option<&str>, model: 
         return None;
     }
     let client = crate::onboarding::provider::extra_roots(reqwest::Client::builder())
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_millis(5000))
         .build()
         .ok()?;
@@ -2516,15 +2517,11 @@ async fn fetch_bootstrap_document(print: bool, entrypoint: Option<&str>, model: 
     };
     if crate::tips::provider() == "firstParty" && crate::wif::active(false).is_some() && !bootstrap_api_key() {
         let session_entrypoint = if print { "sdk-cli".to_string() } else { crate::wif::session_entrypoint() };
-        if let Some(headers) = crate::wif::endpoint_headers(&client, &session_entrypoint, false).await {
+        let base = crate::wif::credential_base();
+        if let Some(headers) = crate::wif::endpoint_headers(&client, &session_entrypoint, false, &base).await {
             let fetched = match headers {
                 Err(_) => Err("bp".to_string()),
                 Ok(headers) => {
-                    let base = std::env::var("ANTHROPIC_BASE_URL")
-                        .ok()
-                        .filter(|url| !url.is_empty())
-                        .or_else(crate::wif::profile_base_url)
-                        .unwrap_or_else(|| "https://api.anthropic.com".to_string());
                     let request = headers.into_iter().fold(request(&base), |request, (name, value)| request.header(name, value));
                     match request.send().await {
                         Err(error) => Err(if error.is_timeout() { "ECONNABORTED" } else { "ECONNREFUSED" }.to_string()),

@@ -399,15 +399,19 @@ impl Drop for ResendGuard {
     }
 }
 
-fn request(boundary: &str, length: u64, lane: &str, token: &str) -> reqwest::RequestBuilder {
-    crate::bridge::api::client()
-        .post(format!("{}/api/oauth/file_upload", base_url()))
+fn request(boundary: &str, length: u64, lane: &str, token: &str) -> Result<reqwest::RequestBuilder, Failure> {
+    let base = base_url();
+    if !crate::oauth::endpoints().is_ok_and(|endpoints| crate::api::credential_origin::matches(&endpoints.base_api_url, &base)) {
+        return Err(Failure::plain("upload disabled: endpoint does not match OAuth origin", "policy"));
+    }
+    Ok(crate::bridge::api::client()
+        .post(format!("{base}/api/oauth/file_upload"))
         .header("User-Agent", crate::bridge::api::user_agent())
         .header("anthropic-client-version", crate::config::VERSION)
         .header("Authorization", format!("Bearer {token}"))
         .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
         .header("Content-Length", length.to_string())
-        .header("x-claude-code-upload-lane", lane)
+        .header("x-claude-code-upload-lane", lane))
 }
 
 async fn post_buffered(bytes: Vec<u8>, name: &str, lane: &str) -> Result<String, Failure> {
@@ -420,7 +424,7 @@ async fn post_buffered(bytes: Vec<u8>, name: &str, lane: &str) -> Result<String,
     body.extend_from_slice(&bytes);
     body.extend_from_slice(&tail);
     let length = body.len() as u64;
-    let sent = request(&boundary, length, lane, &token)
+    let sent = request(&boundary, length, lane, &token)?
         .timeout(BUFFERED_TIMEOUT)
         .body(body)
         .send()
@@ -467,7 +471,7 @@ async fn post_streamed(path: &Path, size: u64, name: &str, lane: &str) -> Result
     let body = futures_util::stream::once(async move { Ok::<Vec<u8>, std::io::Error>(head) })
         .chain(chunks)
         .chain(futures_util::stream::once(async move { Ok::<Vec<u8>, std::io::Error>(tail) }));
-    let sent = request(&boundary, length, lane, &token)
+    let sent = request(&boundary, length, lane, &token)?
         .body(reqwest::Body::wrap_stream(body))
         .send()
         .await;
@@ -774,7 +778,7 @@ pub fn refusal(rt: &Runtime, raw: &str) -> Option<String> {
 mod tests {
     #[test]
     fn uploads_name_the_client_version() {
-        let sent = super::request("b", 9, "bulk", "tok").build().unwrap();
+        let sent = super::request("b", 9, "bulk", "tok").unwrap_or_else(|error| panic!("{}", error.error)).build().unwrap();
         let names: Vec<&str> = sent.headers().keys().map(|name| name.as_str()).collect();
         assert_eq!(names, ["user-agent", "anthropic-client-version", "authorization", "content-type", "content-length", "x-claude-code-upload-lane"]);
         assert_eq!(sent.headers()["anthropic-client-version"], crate::config::VERSION);

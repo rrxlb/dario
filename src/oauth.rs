@@ -412,7 +412,7 @@ pub async fn exchange_code(
         "code_verifier": verifier,
         "state": state,
     });
-    let response = sign_in_client()
+    let response = sign_in_client()?
         .post(&endpoints.token_url)
         .header("content-type", "application/json")
         .header("accept", "application/json, text/plain, */*")
@@ -584,7 +584,7 @@ pub async fn refresh_token_expiring(
     if let Some(seconds) = expires_in {
         body["expires_in"] = json!(seconds);
     }
-    let response = sign_in_client()
+    let response = sign_in_client()?
         .post(&endpoints.token_url)
         .header("content-type", "application/json")
         .header("accept", "application/json, text/plain, */*")
@@ -685,12 +685,12 @@ pub struct Profile {
     pub raw: Value,
 }
 
-fn sign_in_client() -> reqwest::Client {
-    crate::onboarding::provider::extra_roots(reqwest::Client::builder()).build().unwrap_or_default()
+pub(crate) fn sign_in_client() -> reqwest::Result<reqwest::Client> {
+    crate::onboarding::provider::credential_client(reqwest::Client::builder())
 }
 
 pub async fn fetch_profile(endpoints: &Endpoints, access_token: &str) -> Option<Profile> {
-    let client = sign_in_client();
+    let client = sign_in_client().ok()?;
     let response = client
         .get(format!("{}/api/oauth/profile", endpoints.base_api_url))
         .header("authorization", format!("Bearer {access_token}"))
@@ -899,7 +899,7 @@ fn plan_name(organization_type: &str) -> Option<&'static str> {
 }
 
 pub async fn fetch_roles(endpoints: &Endpoints, access_token: &str) -> Option<Value> {
-    let response = sign_in_client()
+    let response = sign_in_client().ok()?
         .get(&endpoints.roles_url)
         .header("authorization", format!("Bearer {access_token}"))
         .header("user-agent", format!("claude-code/{}", config::VERSION))
@@ -927,7 +927,8 @@ pub async fn revoke(endpoints: &Endpoints, refresh: &str, client_id: Option<&str
     if refresh.is_empty() {
         return RevokeOutcome::NotRetryable;
     }
-    let answer = sign_in_client()
+    let Ok(client) = sign_in_client() else { return RevokeOutcome::Retryable };
+    let answer = client
         .post(format!("{}/revoke", endpoints.token_url))
         .header("content-type", "application/json")
         .header("accept", "application/json, text/plain, */*")
@@ -1231,6 +1232,9 @@ fn sign_in_record(tokens: &TokenSet, profile: Option<&Profile>) -> Value {
     } else {
         oauth["subscriptionType"] = Value::Null;
     }
+    if let Ok(custom) = std::env::var("CLAUDE_CODE_CUSTOM_OAUTH_URL") {
+        oauth["apiOrigin"] = json!(custom.trim_end_matches('/'));
+    }
     let identity = Identity::of_sign_in(tokens, profile);
     if let Some(account) = identity.account_uuid {
         oauth["accountUuid"] = json!(account);
@@ -1452,6 +1456,9 @@ fn delete_keychain_api_key() {
 }
 
 pub(crate) fn store_api_key(key: &str) -> Result<()> {
+    if std::env::var_os("CLAUDE_CODE_CUSTOM_OAUTH_URL").is_some() {
+        bail!("Cannot save a Console API key for a custom OAuth origin");
+    }
     if !api_key_format_ok(key) {
         bail!("Invalid API key format. API key must contain only alphanumeric characters, dashes, and underscores.");
     }
@@ -1504,6 +1511,10 @@ pub(crate) fn remove_api_key() {
 }
 
 pub(crate) fn stored_api_key() -> Option<String> {
+    // Console keys have no per-origin metadata.
+    if std::env::var_os("CLAUDE_CODE_CUSTOM_OAUTH_URL").is_some() {
+        return None;
+    }
     if std::env::var_os("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST").is_some_and(|value| !value.is_empty()) || organization_login_ended() || keychain::read_unavailable() {
         return None;
     }
@@ -1570,7 +1581,7 @@ pub(crate) enum KeyMintFailure {
 
 pub(crate) async fn create_api_key(endpoints: &Endpoints, access_token: &str) -> Result<Option<String>, KeyMintFailure> {
     let unanswered = |error: anyhow::Error| KeyMintFailure::Other(sign_in_request_message(&error).unwrap_or_else(|| error.to_string()));
-    let response = sign_in_client()
+    let response = sign_in_client().map_err(|error| unanswered(error.into()))?
         .post(&endpoints.api_key_url)
         .header("authorization", format!("Bearer {access_token}"))
         .header("user-agent", format!("claude-code/{}", config::VERSION))
@@ -1996,6 +2007,10 @@ pub(crate) fn profile_token(api_key_helper: bool) -> Option<ProfileToken> {
 }
 
 impl ProfileToken {
+    pub(crate) fn credential_base(&self) -> &str {
+        self.base_url.as_deref().map(str::trim).filter(|base| !base.is_empty()).unwrap_or(crate::api::DEFAULT_BASE_URL)
+    }
+
     pub(crate) fn fresh(&self) -> bool {
         self.expires_at.is_none_or(|at| chrono::Utc::now().timestamp() < at - 30)
     }
@@ -2004,12 +2019,11 @@ impl ProfileToken {
         let (Some(client_id), Some(refresh)) = (self.client_id.as_deref(), self.refresh_token.as_deref()) else {
             bail!("Access token at {} has expired and no refresh is available", self.path.display());
         };
-        let base = self
-            .base_url
-            .clone()
-            .or_else(|| std::env::var("ANTHROPIC_BASE_URL").ok().filter(|url| !url.is_empty()))
-            .unwrap_or_else(|| "https://api.anthropic.com".into());
-        let response = sign_in_client()
+        let base = self.credential_base();
+        if !crate::api::credential_origin::valid_base(base) {
+            bail!("Invalid OAuth profile endpoint");
+        }
+        let response = sign_in_client()?
             .post(format!("{}/v1/oauth/token", base.trim_end_matches('/')))
             .header("content-type", "application/json")
             .header("anthropic-beta", OAUTH_BETA)
@@ -2044,6 +2058,9 @@ fn refreshed_record(existing: &Value, tokens: &TokenSet, now: i64) -> Value {
     let granted = tokens.refresh_token_expires_in.map(|seconds| now + seconds * 1000).filter(|at| valid_expiry(*at, now));
     let kept_expiry = stored("refreshTokenExpiresAt").and_then(Value::as_i64).filter(|at| valid_expiry(*at, now));
     let mut record = serde_json::Map::new();
+    if let Some(origin) = stored("apiOrigin") {
+        record.insert("apiOrigin".into(), origin.clone());
+    }
     record.insert("accessToken".into(), json!(tokens.access_token));
     record.insert("refreshToken".into(), json!(tokens.refresh_token));
     record.insert("expiresAt".into(), json!(now + tokens.expires_in * 1000));
@@ -2621,7 +2638,7 @@ pub fn store_account(profile: Option<&Profile>, tokens: &TokenSet) -> Result<()>
 }
 
 pub async fn fetch_first_token_date(endpoints: &Endpoints, access_token: &str) -> Result<()> {
-    let response = sign_in_client()
+    let response = sign_in_client()?
         .get(format!(
             "{}/api/organization/claude_code_first_token_date",
             endpoints.base_api_url
@@ -2686,11 +2703,23 @@ pub struct Stored {
     pub organization_name: Option<String>,
 }
 
+// Old logins lack an explicit origin. Never rebind them to a custom
+// sign-in service, even when the service is on the approved list.
+fn login_matches(oauth: &Value, base: &str) -> bool {
+    match oauth.get("apiOrigin") {
+        Some(origin) => origin.as_str().is_some_and(|origin| crate::api::credential_origin::matches(origin, base)),
+        None => crate::api::credential_origin::matches(crate::api::DEFAULT_BASE_URL, base),
+    }
+}
+
 pub fn load() -> Option<Stored> {
     let value = read_credentials();
     let oauth = value
         .get("claudeAiOauth")
         .or_else(|| value.get("accessToken").map(|_| &value))?;
+    if !login_matches(oauth, &endpoints().ok()?.base_api_url) {
+        return None;
+    }
     let access_token = oauth.get("accessToken")?.as_str()?.to_string();
     if access_token.is_empty() {
         return None;
@@ -3286,6 +3315,32 @@ mod tests {
     use super::*;
 
     const CHALLENGE: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJ-_01234";
+
+    #[test]
+    fn saved_login_requires_the_recorded_origin() {
+        let first_party = crate::api::DEFAULT_BASE_URL;
+        let custom = APPROVED_CUSTOM_ENDPOINTS[0];
+        assert!(login_matches(&json!({}), first_party));
+        assert!(!login_matches(&json!({}), custom));
+        assert!(!login_matches(&json!({"apiOrigin":null}), first_party));
+        let record = json!({"apiOrigin":custom});
+        assert!(login_matches(&record, custom));
+        assert!(!login_matches(&record, first_party));
+        assert!(!login_matches(&record, APPROVED_CUSTOM_ENDPOINTS[1]));
+    }
+
+    #[tokio::test]
+    async fn profile_refresh_uses_only_the_profile_endpoint() {
+        let mut profile = ProfileToken {
+            access_token: "synthetic".into(), refresh_token: Some("synthetic".into()),
+            client_id: Some("test".into()), expires_at: None, base_url: None, path: Default::default(),
+        };
+        assert_eq!(profile.credential_base(), crate::api::DEFAULT_BASE_URL);
+        profile.base_url = Some("https://profile.invalid/".into());
+        assert_eq!(profile.credential_base(), "https://profile.invalid/");
+        profile.base_url = Some("http://profile.invalid".into());
+        assert_eq!(profile.refresh().await.unwrap_err().to_string(), "Invalid OAuth profile endpoint");
+    }
 
     #[test]
     fn a_config_the_logout_could_not_save_is_read_back_for_the_key_or_the_account() {

@@ -295,9 +295,17 @@ pub(crate) fn extra_roots(builder: reqwest::ClientBuilder) -> reqwest::ClientBui
     crate::api::ca_certs::store::trusting(builder)
 }
 
+// Never fall back to Client::default(): it follows redirects, including
+// 307/308 responses that replay a POST body containing a refresh token.
+pub(crate) fn credential_client(builder: reqwest::ClientBuilder) -> reqwest::Result<reqwest::Client> {
+    extra_roots(builder)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+}
+
 fn client() -> reqwest::Client {
     static CLIENT: std::sync::LazyLock<reqwest::Client> =
-        std::sync::LazyLock::new(|| extra_roots(reqwest::Client::builder()).build().unwrap_or_default());
+        std::sync::LazyLock::new(|| credential_client(reqwest::Client::builder()).expect("failed to initialize provider HTTP client"));
     CLIENT.clone()
 }
 
