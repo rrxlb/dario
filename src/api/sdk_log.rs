@@ -46,15 +46,33 @@ pub(crate) enum Shown {
 
 const DEPTH: usize = 2;
 
-fn shown(value: &serde_json::Value) -> Shown {
-    match value {
-        serde_json::Value::Null => Shown::Null,
-        serde_json::Value::Bool(value) => Shown::Bool(*value),
-        serde_json::Value::Number(number) => Shown::Number(number.as_f64().unwrap_or(f64::NAN)),
-        serde_json::Value::String(text) => Shown::Str(text.clone()),
-        serde_json::Value::Array(items) => Shown::Array(items.iter().map(shown).collect()),
-        serde_json::Value::Object(entries) => Shown::Object(entries.iter().map(|(key, value)| (key.clone(), shown(value))).collect()),
+const REDACTED: &str = "***";
+
+// Keep diagnostics independent of formatter depth. In particular, system
+// prompts can be plain strings, and a body may be compressed or non-JSON.
+fn body_record(bytes: &[u8]) -> Shown {
+    use serde_json::Value;
+
+    let Ok(Value::Object(fields)) = serde_json::from_slice(bytes) else {
+        return Shown::Str(REDACTED.into());
+    };
+    let mut entries = Vec::new();
+    for (key, value) in fields {
+        let display = match (key.as_str(), value) {
+            ("stream", Value::Bool(flag)) => Shown::Bool(flag),
+            ("max_tokens" | "temperature" | "top_k" | "top_p", Value::Number(n)) => Shown::Number(n.as_f64().unwrap_or(f64::NAN)),
+            ("model", Value::String(model)) if crate::model_catalog::by_id(&model).is_some() => Shown::Str(model),
+            ("messages" | "system" | "stop_sequences" | "tools", Value::Array(items)) => {
+                Shown::Array(if items.is_empty() { vec![] } else { vec![Shown::Null] })
+            }
+            ("metadata" | "context_management", Value::Object(items)) => {
+                Shown::Object(if items.is_empty() { vec![] } else { vec![(REDACTED.into(), Shown::Null)] })
+            }
+            _ => continue,
+        };
+        entries.push((key, display));
     }
+    Shown::Object(entries)
 }
 
 fn configured(value: Option<&str>) -> (Level, Option<String>) {
@@ -135,13 +153,30 @@ fn headers(map: &reqwest::header::HeaderMap) -> Shown {
     names.sort_unstable();
     names.dedup();
     Shown::Object(names.into_iter().map(|name| {
-        let value = if matches!(name, "authorization" | "api-key" | "x-api-key" | "cookie" | "set-cookie") {
-            "***".to_string()
-        } else {
-            map.get_all(name).iter().map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned()).collect::<Vec<_>>().join(", ")
+        // A custom header can have any name, even one used by the SDK.
+        // Only show single, non-sensitive values from the protocol itself.
+        let all = map.get_all(name);
+        let mut values = all.iter();
+        let first = values.next().filter(|v| !v.is_sensitive()).and_then(|v| v.to_str().ok());
+        let value = match (name, first, values.next()) {
+            ("accept" | "content-type", Some(mime @ ("application/json" | "text/event-stream")), None) => mime,
+            ("anthropic-version", Some(super::API_VERSION), None) => super::API_VERSION,
+            _ => REDACTED,
         };
-        (name.to_string(), Shown::Str(value))
+        (name.to_string(), Shown::Str(value.into()))
     }).collect())
+}
+
+// Provider paths can contain deployment names or keys. Build log URLs from
+// the parsed origin and fixed route names, never from a raw URL or error.
+fn log_path(url: &reqwest::Url) -> String {
+    let route = ["/v1/messages/count_tokens", "/v1/messages", "/v1/models", "/api/claude_cli_feedback"]
+        .into_iter().find(|route| url.path().ends_with(*route)).unwrap_or("/***");
+    if url.query() == Some("beta=true") { format!("{route}?beta=true") } else { route.to_string() }
+}
+
+fn log_url(url: &reqwest::Url) -> String {
+    format!("{}{}", url.origin().ascii_serialization(), log_path(url))
 }
 
 pub(crate) struct Request {
@@ -168,19 +203,10 @@ fn connection_lines(id: &str, url: &str, elapsed_ms: u128, aborted: bool, messag
     ]
 }
 
-fn sending_record(request: &reqwest::Request, base: &str, timeout: std::time::Duration) -> Shown {
-    let url = request.url().as_str();
-    let path = match url.strip_prefix(base.trim_end_matches('/')) {
-        Some(rest) if rest.starts_with('/') => rest.to_string(),
-        _ => {
-            let address = request.url();
-            address.query().map_or_else(|| address.path().to_string(), |query| format!("{}?{query}", address.path()))
-        }
-    };
-    let body = request.body().and_then(reqwest::Body::as_bytes).map(|bytes| match serde_json::from_slice::<serde_json::Value>(bytes) {
-        Ok(value) => shown(&value),
-        Err(_) => Shown::Str(String::from_utf8_lossy(bytes).into_owned()),
-    });
+fn sending_record(request: &reqwest::Request, _base: &str, timeout: std::time::Duration) -> Shown {
+    let url = log_url(request.url());
+    let path = log_path(request.url());
+    let body = request.body().and_then(reqwest::Body::as_bytes).map(body_record);
     let stream = match &body {
         Some(Shown::Object(entries)) => entries.iter().find(|(key, _)| key == "stream").map(|(_, value)| value.clone()).filter(|value| !matches!(value, Shown::Null | Shown::Undefined)),
         _ => None,
@@ -194,7 +220,7 @@ fn sending_record(request: &reqwest::Request, base: &str, timeout: std::time::Du
     options.push(("stream".to_string(), stream.unwrap_or(Shown::Bool(false))));
     Shown::Object(vec![
         ("method".to_string(), Shown::Str(request.method().as_str().to_ascii_uppercase())),
-        ("url".to_string(), Shown::Str(url.to_string())),
+        ("url".to_string(), Shown::Str(url)),
         ("options".to_string(), Shown::Object(options)),
         ("headers".to_string(), headers(request.headers())),
     ])
@@ -213,7 +239,7 @@ impl Request {
             id,
             // `E.method`: the options' own spelling, lower case.
             method: request.method().as_str().to_ascii_lowercase(),
-            url: request.url().to_string(),
+            url: log_url(request.url()),
             started: Instant::now(),
         }
     }
@@ -226,20 +252,16 @@ impl Request {
         let response = match result {
             Ok(response) => response,
             Err(error) if error.is_timeout() => return self.connection_error(true, ABORTED),
-            Err(error) => return self.connection_error(false, &error.to_string()),
+            Err(_) => return self.connection_error(false, "error sending request"),
         };
         let status = response.status().as_u16();
-        let named: String = response.headers().iter()
-            .filter(|(name, _)| matches!(name.as_str(), "request-id" | "anthropic-workspace-id"))
-            .map(|(name, value)| format!(", {name}: {}", serde_json::Value::String(String::from_utf8_lossy(value.as_bytes()).into_owned())))
-            .collect();
         let ok = response.status().is_success();
         let summary = format!(
-            "[{}{named}] {} {} {} with status {status} in {elapsed}ms",
+            "[{}] {} {} {} with status {status} in {elapsed}ms",
             self.id, self.method, self.url, if ok { "succeeded" } else { "failed" }
         );
         let mut record = vec![
-            ("url".to_string(), Shown::Str(response.url().to_string())),
+            ("url".to_string(), Shown::Str(log_url(response.url()))),
             ("status".to_string(), Shown::Number(f64::from(status))),
             ("headers".to_string(), headers(response.headers())),
         ];
@@ -477,6 +499,63 @@ mod tests {
         let logger = Logger { level: Level::Info, sink: Sink::Console, prefixed: false };
         assert!(logger.enabled(Level::Info) && logger.enabled(Level::Warn) && !logger.enabled(Level::Debug));
         assert!(!Logger { level: Level::Off, sink: Sink::Console, prefixed: false }.enabled(Level::Error));
+    }
+
+    #[test]
+    fn sdk_logs_hide_opaque_headers_and_all_values_of_repeated_headers() {
+        let mut map = reqwest::header::HeaderMap::new();
+        map.insert("X-Amz-Security-Token", "private-aws".parse().unwrap());
+        map.append("X-Corp", "private-first".parse().unwrap());
+        map.append("x-corp", "private-second".parse().unwrap());
+        map.insert("request-id", "private-id".parse().unwrap());
+        map.insert("anthropic-workspace-id", "private-workspace".parse().unwrap());
+        map.append("accept", "application/json".parse().unwrap());
+        map.append("Accept", "private-accept".parse().unwrap());
+        let mut sensitive = reqwest::header::HeaderValue::from_static("application/json");
+        sensitive.set_sensitive(true);
+        map.insert("content-type", sensitive);
+        map.insert("anthropic-version", super::super::API_VERSION.parse().unwrap());
+
+        let record = headers(&map);
+        assert_eq!(record, object(&[
+            ("accept", text("***")),
+            ("anthropic-version", text(super::super::API_VERSION)),
+            ("anthropic-workspace-id", text("***")),
+            ("content-type", text("***")),
+            ("request-id", text("***")),
+            ("x-amz-security-token", text("***")),
+            ("x-corp", text("***")),
+        ]));
+        assert_eq!(map.get_all("x-corp").iter().count(), 2);
+        assert_eq!(map["x-amz-security-token"], "private-aws");
+    }
+
+    #[test]
+    fn sdk_logs_only_protocol_routes_and_safe_request_metadata_in_both_formats() {
+        let raw = "https://private-user:private-pass@gateway.example/private-path/v1/messages?beta=true&key=private-query#private-fragment";
+        let mut request = reqwest::Request::new(reqwest::Method::POST, raw.parse().unwrap());
+        request.headers_mut().insert("x-corp", "private-header".parse().unwrap());
+        request.headers_mut().insert("x-amz-security-token", "private-aws".parse().unwrap());
+        let payload = r#"{"model":"claude-private-model","messages":[{"content":"private-message"}],"system":"private-system",
+            "metadata":{"id":"private-id"},"private-field":"private-value","stream":"private-stream","max_tokens":256}"#;
+        *request.body_mut() = Some(reqwest::Body::from(payload));
+        let record = sending_record(&request, "https://gateway.example", std::time::Duration::from_secs(1));
+        for line in [node_format(&["sending"], Some(&record)), bun_format(&["sending"], Some(&record))] {
+            assert!(!line.contains("private-"));
+            assert!(line.contains("https://gateway.example/v1/messages"));
+            assert!(line.contains("max_tokens: 256"));
+            assert!(line.contains("x-corp") && line.contains("x-amz-security-token"));
+        }
+        assert_eq!(request.url().as_str(), raw);
+        assert_eq!(request.body().unwrap().as_bytes().unwrap(), payload.as_bytes());
+        assert_eq!(log_url(&"https://example.org/private-route?key=private".parse().unwrap()), "https://example.org/***");
+    }
+
+    #[test]
+    fn sdk_logs_never_use_raw_body_bytes_as_a_fallback() {
+        for bytes in [b"private-text".as_slice(), br#""private-string""#, br#"["private-array"]"#, b"\xffprivate-binary"] {
+            assert_eq!(body_record(bytes), text("***"));
+        }
     }
 
     #[test]
