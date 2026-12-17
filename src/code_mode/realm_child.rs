@@ -754,18 +754,52 @@ fn check_scripts(
     }
 }
 
+// Linux applies the filter to every thread at once. Let the reader finish
+// libc thread startup (including rseq registration) before that happens,
+// then keep stdin untouched until the sandbox has been verified.
+#[cfg(target_os = "linux")]
+fn sandbox_with_reader(enter: impl FnOnce() -> bool, read: impl FnOnce() + Send + 'static) -> bool {
+    let (ready, started) = std::sync::mpsc::sync_channel(0);
+    let (release, sandboxed) = std::sync::mpsc::sync_channel(0);
+    std::thread::spawn(move || {
+        if ready.send(()).is_ok() && sandboxed.recv().is_ok() { read(); }
+    });
+    started.recv().is_ok() && enter() && release.send(()).is_ok()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn reader_runs_only_after_sandbox_verification() {
+    use std::sync::mpsc::{channel, RecvTimeoutError, TryRecvError};
+    for verified in [false, true] {
+        let (tx, rx) = channel();
+        let entered = sandbox_with_reader(
+            || {
+                assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+                verified
+            },
+            move || { let _ = tx.send(()); },
+        );
+        assert_eq!(entered, verified);
+        let expected = if verified { Ok(()) } else { Err(RecvTimeoutError::Disconnected) };
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), expected);
+    }
+}
+
 pub fn child_main(check: Precheck) -> i32 {
     #[cfg(unix)]
     if restrict_process().is_err() { return unavailable(); }
     let probe = std::env::var_os("__REALM_PROBE").is_some();
     let (tx, rx) = std::sync::mpsc::channel::<ToChild>();
-    std::thread::spawn(move || {
+    let read_input = move || {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break };
             let Ok(message) = serde_json::from_str(&line) else { break };
             if tx.send(message).is_err() { break; }
         }
-    });
+    };
+    #[cfg(not(target_os = "linux"))]
+    std::thread::spawn(read_input);
     let active = Rc::new(Cell::new(0));
     let queue = Rc::new(Queue::default());
     let hooks = Rc::new(Hooks { active: active.clone() });
@@ -776,6 +810,9 @@ pub fn child_main(check: Precheck) -> i32 {
     context.runtime_limits_mut().set_stack_size_limit(10_240);
     let state = Rc::new(RefCell::new(State::new(active)));
     context.insert_data(state.clone());
+    #[cfg(target_os = "linux")]
+    if !sandbox_with_reader(enter_sandbox, read_input) { return unavailable(); }
+    #[cfg(not(target_os = "linux"))]
     if !enter_sandbox() { return unavailable(); }
     let Ok(bind) = install(&mut context) else { return unavailable() };
     if probe {
