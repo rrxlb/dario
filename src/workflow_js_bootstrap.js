@@ -576,7 +576,11 @@
       });
     let last = -1;
     parsed.forEach((frame, index) => { if (frame.kind === 'script') last = index; });
-    const kept = parsed.slice(0, last + 1).filter(frame => frame.kind !== 'other');
+    // JavaScriptCore can expose the generated async wrapper as an extra
+    // anonymous frame on line 1. User code starts on line 2. Exclude the
+    // wrapper before truncating so it cannot displace a caller.
+    const kept = parsed.slice(0, last + 1).filter(frame =>
+      frame.kind !== 'other' && !(frame.kind === 'script' && frame.line === 1));
     for (const [index, frame] of kept.entries()) {
       if (frame.kind !== 'script') continue;
       const before = (bodyLines[frame.line - 2] ?? '').slice(0, Math.max(0, frame.column - 1));

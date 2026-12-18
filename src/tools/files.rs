@@ -797,7 +797,35 @@ pub(crate) fn read_landed_file(path: &Path, expected: &Path) -> Option<Vec<u8>> 
     Some(bytes)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(windows)]
+pub(crate) fn read_landed_file(path: &Path, expected: &Path) -> Option<Vec<u8>> {
+    use crate::platform::{at, fstat, stat, MetadataExt};
+    use std::io::Read;
+    use std::os::windows::fs::MetadataExt as _;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+    if [path, expected].iter().any(|p| super::device_paths::classify(&p.to_string_lossy()).is_some()) {
+        return None;
+    }
+    let file = at::open_nofollow(expected).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || meta.len() > READ_MAX_BYTES || at::display_path_of(&file).ok()? != expected {
+        return None;
+    }
+    let before = fstat(&file).ok()?;
+    let mut bytes = Vec::new();
+    (&file).take(meta.len() + 1).read_to_end(&mut bytes).ok()?;
+    let same = |now: crate::platform::Stat| {
+        before.ino() != 0 && before.dev() == now.dev() && before.ino() == now.ino()
+            && before.size() == now.size() && before.mtime() == now.mtime()
+            && before.mtime_nsec() == now.mtime_nsec()
+    };
+    (bytes.len() as u64 == meta.len() && same(fstat(&file).ok()?) && same(stat(path).ok()?)
+        && crate::platform::canonicalize(path).ok()? == expected).then_some(bytes)
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub(crate) fn read_landed_file(_path: &Path, _expected: &Path) -> Option<Vec<u8>> {
     None
 }

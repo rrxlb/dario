@@ -1502,7 +1502,7 @@ fn is_link(text: &str) -> bool {
     if text.starts_with("http://") || text.starts_with("https://") {
         return !text.chars().any(|ch| matches!(ch as u32, 0x00..=0x1f | 0x7f..=0x9f));
     }
-    text == "~" || text.starts_with("~/") || Path::new(text).is_absolute()
+    text == "~" || text.starts_with("~/") || crate::platform::is_absolute(text)
 }
 
 /// `Xd` (2.1.337 @350471492, `yb`/`Eb`/`dp` @350471274): a launch that

@@ -23508,7 +23508,7 @@ fn home_tilde_path_in(path: &str, home: Option<&str>) -> String {
     if path.contains('\0') {
         return "Path hidden (unsupported characters)".to_string();
     }
-    if let Some(rest) = home.and_then(|home| path.strip_prefix(home)).filter(|rest| rest.starts_with(std::path::MAIN_SEPARATOR)) {
+    if let Some(rest) = home.and_then(|home| path.strip_prefix(home)).filter(|rest| rest.starts_with(std::path::is_separator)) {
         return format!("~{rest}");
     }
     path.to_string()
@@ -33069,7 +33069,7 @@ mod hunt2_fix_tests {
     #[test]
     fn mcp_log_path_sanitizes_cwd_and_server() {
         let p = mcp_log_path(std::path::Path::new("/tmp/a b/proj"), "beta_broken");
-        assert!(p.contains("/-tmp-a-b-proj/mcp-logs-beta-broken/"), "{p}");
+        assert!(p.replace('\\', "/").contains("/-tmp-a-b-proj/mcp-logs-beta-broken/"), "{p}");
         assert!(p.ends_with("Z.jsonl"), "{p}");
     }
 }

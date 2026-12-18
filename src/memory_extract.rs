@@ -166,7 +166,7 @@ fn normalized(path: &Path) -> PathBuf {
 }
 
 fn in_memory(path: &str, dir: &str) -> bool {
-    if !path.starts_with('/') || !path.ends_with(".md") {
+    if !(path.starts_with('/') || Path::new(path).is_absolute()) || !path.ends_with(".md") {
         return false;
     }
     let target = normalized(Path::new(path));
@@ -592,7 +592,7 @@ pub(crate) fn removed_notes(commands: &[String], dir: &str) -> Vec<PathBuf> {
         .filter(|command| command.trim_start().starts_with("rm") && memory_rm(command, dir))
         .flat_map(|command| command.split_whitespace().skip(1).map(str::to_string).collect::<Vec<_>>())
         .map(|word| word.trim_matches(|c| c == '"' || c == '\'').to_string())
-        .filter(|path| path.starts_with('/') && in_memory(path, dir))
+        .filter(|path| in_memory(path, dir))
         .map(PathBuf::from)
         .collect()
 }
@@ -930,6 +930,13 @@ mod tests {
         assert!(!in_memory("/home/u/.claude/projects/p/memory/../a.md", DIR));
         assert!(!in_memory("/home/u/.claude/projects/p/other/a.md", DIR));
         assert!(!in_memory("a.md", DIR));
+        #[cfg(windows)]
+        {
+            assert!(in_memory(r"C:\project\memory\a.md", r"C:\project\memory"));
+            assert!(!in_memory(r"C:\project\memory\..\a.md", r"C:\project\memory"));
+            assert!(!in_memory(r"D:\project\memory\a.md", r"C:\project\memory"));
+            assert!(!in_memory(r"C:memory\a.md", r"C:\project\memory"));
+        }
     }
 
     #[test]
@@ -1005,11 +1012,16 @@ mod tests {
     #[test]
     fn an_ask_rule_over_the_folder_needs_approval_background_saving_cannot_give() {
         let cwd = Path::new("/home/u/project");
-        let policy = sourced(&[], &["Edit(//home/u/.claude/projects/p/memory/**)"], "localSettings");
-        let refusing = refusing_rule(&policy, cwd, DIR).expect("the ask rule covers the folder");
+        let (rule, dir) = if cfg!(windows) {
+            ("Edit(//C/home/u/.claude/projects/p/memory/**)", "C:/home/u/.claude/projects/p/memory/")
+        } else {
+            ("Edit(//home/u/.claude/projects/p/memory/**)", DIR)
+        };
+        let policy = sourced(&[], &[rule], "localSettings");
+        let refusing = refusing_rule(&policy, cwd, dir).expect("the ask rule covers the folder");
         assert_eq!(
-            refusing.warning(DIR),
-            "Claude isn't saving memories to /home/u/.claude/projects/p/memory/ in the background: the ask rule \"Edit(//home/u/.claude/projects/p/memory/**)\" (from project local settings) needs your approval for each write, and background saving can't ask. Saving resumes once that rule is removed or no longer covers that folder, and may then include what was skipped."
+            refusing.warning(dir),
+            format!("Claude isn't saving memories to {dir} in the background: the ask rule \"{rule}\" (from project local settings) needs your approval for each write, and background saving can't ask. Saving resumes once that rule is removed or no longer covers that folder, and may then include what was skipped.")
         );
         let elsewhere = sourced(&["Edit(//home/u/other/**)", "Bash"], &["Read"], "userSettings");
         assert_eq!(refusing_rule(&elsewhere, cwd, DIR), None, "rules that leave memory writes alone do not skip the pass");

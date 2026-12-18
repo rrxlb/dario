@@ -196,7 +196,7 @@ pub fn has_team_store() -> bool {
 }
 
 pub fn team_memory_dir(auto_memory_dir: &Path) -> String {
-    format!("{}/", auto_memory_dir.join("team").display())
+    format!("{}/team/", auto_memory_dir.display().to_string().trim_end_matches(std::path::is_separator))
 }
 
 fn has_team_store_in(raw: &str) -> bool {

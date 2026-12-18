@@ -51,10 +51,10 @@ fn alive(pid: f64) -> bool {
         // SAFETY: signal 0 only checks that the process exists and is signalable.
         unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = pid;
-        false
+        pid.fract() == 0.0 && (1.0..=f64::from(i32::MAX)).contains(&pid)
+            && crate::platform::process_exists(pid as i32)
     }
 }
 
@@ -185,7 +185,8 @@ mod tests {
     use super::*;
 
     fn dead_pid() -> u32 {
-        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--list", "--exact", "nonexistent"]).stdout(std::process::Stdio::null()).spawn().unwrap();
         let pid = child.id();
         child.wait().unwrap();
         pid

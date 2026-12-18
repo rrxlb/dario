@@ -2671,7 +2671,7 @@ fn activate_matching(candidates: &[Skill], file: &Path, cwd: &Path) -> Vec<Strin
     if candidates.is_empty() {
         return Vec::new();
     }
-    let relative = if file.is_absolute() {
+    let relative = if crate::platform::is_absolute(file) {
         match file.strip_prefix(cwd) {
             Ok(relative) => relative.to_path_buf(),
             Err(_) => return Vec::new(),

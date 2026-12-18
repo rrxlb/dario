@@ -3375,7 +3375,7 @@ fn join(parts: &[&str]) -> String {
 }
 
 fn resolve(base: &str, path: &str) -> String {
-    if path.starts_with('/') {
+    if crate::platform::is_absolute(path) {
         normalize(path)
     } else {
         normalize(&format!("{base}/{path}"))
@@ -5679,7 +5679,7 @@ mod tests {
 
     #[test]
     fn project_server_batches_keep_existing_and_first_imported_entries() {
-        let dir = crate::util::test_kit::scratch("server-import").canonicalize().unwrap();
+        let dir = crate::platform::canonicalize(crate::util::test_kit::scratch("server-import")).unwrap();
         let path = dir.join(".mcp.json");
         std::fs::write(&path, r#"{"mcpServers":{"s0":{"command":"keep"}}}"#).unwrap();
         let servers: Vec<_> = (0..1025).map(|i| Item {

@@ -4942,7 +4942,22 @@ impl Session {
         if start < self.synced_len {
             return None;
         }
-        let mut reader = std::fs::File::open(&self.path).ok()?;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        // Windows append-only handles cannot truncate. Verify the writable
+        // handle against the open transcript before touching queued rows.
+        #[cfg(windows)]
+        options.write(true);
+        let mut reader = options.open(&self.path).ok()?;
+        #[cfg(windows)]
+        {
+            use crate::platform::MetadataExt;
+            let original = crate::platform::fstat(self.transcript().ok()?).ok()?;
+            let reopened = crate::platform::fstat(&reader).ok()?;
+            if original.ino() == 0 || original.ino() != reopened.ino() || original.dev() != reopened.dev() {
+                return None;
+            }
+        }
         reader.seek(SeekFrom::Start(start.saturating_sub(1))).ok()?;
         let mut tail = Vec::new();
         reader.read_to_end(&mut tail).ok()?;
@@ -4960,7 +4975,13 @@ impl Session {
         if !whole {
             return None;
         }
+        #[cfg(windows)]
+        let file = &reader;
+        #[cfg(not(windows))]
         let file = self.transcript().ok()?;
+        if file.metadata().ok()?.len() != len {
+            return None;
+        }
         file.set_len(start).ok()?;
         Some(tail)
     }

@@ -1329,6 +1329,10 @@ pub(crate) mod at {
         }
     }
 
+    pub(crate) fn display_path_of(file: &File) -> io::Result<PathBuf> {
+        path_of(file).map(super::realpath::strip_verbatim)
+    }
+
     pub(crate) fn open_nofollow(path: &Path) -> io::Result<File> {
         std::fs::OpenOptions::new()
             .read(true)

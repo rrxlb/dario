@@ -17,7 +17,7 @@ pub(crate) async fn canonicalize_async(path: impl AsRef<Path>) -> io::Result<Pat
 }
 
 #[cfg(windows)]
-fn strip_verbatim(path: PathBuf) -> PathBuf {
+pub(super) fn strip_verbatim(path: PathBuf) -> PathBuf {
     let Some(text) = path.to_str() else { return path };
     if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
         return PathBuf::from(format!(r"\\{rest}"));

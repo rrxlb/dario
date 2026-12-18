@@ -3414,7 +3414,10 @@ fn prompt_file_error(title: &str, lower: &str, resolved: &Path, error: &std::io:
     if error.kind() == std::io::ErrorKind::NotFound {
         return format!("Error: {title} file not found: {}", resolved.display());
     }
-    let reason = if crate::platform::errno(error) == Some(libc::EISDIR) {
+    let reason = if error.kind() == std::io::ErrorKind::IsADirectory
+        || crate::platform::errno(error) == Some(libc::EISDIR)
+        || (cfg!(windows) && error.kind() == std::io::ErrorKind::PermissionDenied && resolved.is_dir())
+    {
         "EISDIR: illegal operation on a directory, read".to_string()
     } else {
         crate::node_path::node_error(error, "open", &resolved.display().to_string())
@@ -3455,7 +3458,7 @@ mod launch_refusal_tests {
             prompt_file_error("Append system prompt", "append system prompt", &dir, &error),
             "Error reading append system prompt file: EISDIR: illegal operation on a directory, read"
         );
-        let denied = std::io::Error::from_raw_os_error(libc::EACCES);
+        let denied = crate::platform::errno_error(libc::EACCES);
         let locked = dir.join("locked.md");
         assert_eq!(
             prompt_file_error("System prompt", "system prompt", &locked, &denied),

@@ -2316,6 +2316,8 @@ fn growthbook_attributes(session_id: &str, print: bool) -> serde_json::Map<Strin
     }
     if let Some(root) = read_json_cached(&global_config_path()) {
         let cwd = std::env::current_dir().unwrap_or_default();
+        #[cfg(windows)]
+        let cwd = crate::platform::canonicalize(&cwd).unwrap_or(cwd);
         if root
             .get("projects")
             .and_then(|projects| projects.get(project_config_key(&cwd)))
@@ -4683,6 +4685,8 @@ impl MemoryLoader {
         if relative.is_empty() || relative.starts_with("..") {
             return false;
         }
+        #[cfg(windows)]
+        let relative = relative.replace('\\', "/");
         crate::memory_rules::Matcher::new(globs).ignores(&relative)
     }
 
@@ -5501,6 +5505,11 @@ pub(crate) fn config_key_text(path: &Path) -> String {
 }
 
 pub fn trust_key(cwd: &Path) -> String {
+    // Write the same key that trust_walk checks, including expanded 8.3 names.
+    #[cfg(windows)]
+    let resolved = crate::platform::canonicalize(cwd).ok();
+    #[cfg(windows)]
+    let cwd = resolved.as_deref().unwrap_or(cwd);
     let common = git_common_dir(cwd);
     common.as_deref().and_then(bare_key_of).unwrap_or_else(|| project_config_key_of(cwd, common.as_deref()))
 }
@@ -6956,9 +6965,9 @@ mod project_key_tests {
 
     #[test]
     fn the_project_key_caps_at_200_and_hashes_the_original_path() {
-        let path = Path::new("/private/tmp/longkey").join(
-            (0..12).map(|index| format!("segment_{index:02}_abcdefghij")).collect::<Vec<_>>().join("/"),
-        );
+        // This is a fixed hash vector. Path::join would insert a platform separator.
+        let tail = (0..12).map(|index| format!("segment_{index:02}_abcdefghij")).collect::<Vec<_>>().join("/");
+        let path = PathBuf::from(format!("/private/tmp/longkey/{tail}"));
         let key = encode_project_path(&path);
         assert_eq!(key.len(), 207);
         assert!(key.starts_with("-private-tmp-longkey-segment-00-abcdefghij-segment-01-abcdefghij-segment-02"));

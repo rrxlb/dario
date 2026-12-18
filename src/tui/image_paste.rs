@@ -380,6 +380,14 @@ pub(super) fn command_path(text: &str) -> std::borrow::Cow<'_, str> {
     if inner.len() != text.len() && text.starts_with('\'') {
         return SHELL_APOSTROPHE.replace_all(inner, "'");
     }
+    // A POSIX-style drag can use backslash-space on Windows as well.
+    // Leave native drive and UNC paths untouched.
+    if cfg!(windows) && text == inner && inner.contains('/') && !windows_drive(inner.as_bytes())
+        && !inner.starts_with(['/', '\\']) && inner.contains("\\ ")
+        && inner.split("\\ ").all(|part| !part.contains('\\'))
+    {
+        return Cow::Owned(inner.replace("\\ ", " "));
+    }
     if cfg!(windows) || windows_drive(inner.as_bytes()) || !inner.contains('\\') {
         return Cow::Borrowed(inner);
     }

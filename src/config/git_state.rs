@@ -177,7 +177,7 @@ fn path_unsafe_from(text: &str, base: &Path, allow_special: bool) -> bool {
 fn pointer_unsafe(text: &str, base: &Path, root: &Path, allow_special: bool, mut trace: Option<&mut Trace>) -> bool {
     let from = base.to_string_lossy();
     let root = root.to_string_lossy();
-    let joined = if text.starts_with('/') { text.to_string() } else { format!("{from}/{text}") };
+    let joined = if crate::platform::is_absolute(text) { text.to_string() } else { format!("{from}/{text}") };
     if text.len() > RAW_POINTER_MAX || !walk_traced(&joined, &root, LINK_HOPS, allow_special, trace.as_deref_mut()) {
         return true;
     }
