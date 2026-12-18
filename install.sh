@@ -63,9 +63,10 @@ while [ "$#" -gt 0 ]; do
       ALIAS_CLAUDE="0"; shift ;;
     --local)
       [ "$#" -ge 2 ] || err "--local requires a path"
+      [ -n "$2" ] || err "--local requires a path"
       LOCAL_BIN="$2"; shift 2 ;;
     --local=*)
-      LOCAL_BIN="${1#*=}"; shift ;;
+      LOCAL_BIN="${1#*=}"; [ -n "$LOCAL_BIN" ] || err "--local requires a path"; shift ;;
     --uninstall)
       UNINSTALL=1; shift ;;
     -h|--help)
@@ -178,13 +179,15 @@ if [ "$UNINSTALL" -eq 1 ]; then
   exit 0
 fi
 
-TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/dario-install.XXXXXX")
-cleanup() { rm -rf "$TMP_DIR"; }
-trap cleanup EXIT INT TERM
-
+# Keep staging private and on the destination filesystem for atomic rename.
 mkdir -p "$INSTALL_DIR"
 DEST="$INSTALL_DIR/$BIN_NAME"
-STAGE="$INSTALL_DIR/.$BIN_NAME.tmp.$$"
+[ ! -d "$DEST" ] || err "install destination is a directory: $DEST"
+TMP_DIR=$(mktemp -d "$INSTALL_DIR/.dario-install.XXXXXXXX")
+cleanup() { rm -rf "$TMP_DIR"; }
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+STAGE="$TMP_DIR/$BIN_NAME"
 
 if [ -n "$LOCAL_BIN" ]; then
   [ -f "$LOCAL_BIN" ] || err "local binary not found: $LOCAL_BIN"

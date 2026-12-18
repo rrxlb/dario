@@ -43,6 +43,10 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check local installation and upgrades
+        shell: bash
+        run: bash scripts/test-install.sh
+
       - uses: ./.github/actions/setup-build
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}

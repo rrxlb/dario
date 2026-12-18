@@ -109,9 +109,10 @@ Peak RSS during live Computer Use sessions sits around 98 to 113 MiB, compared t
 
 ## Testing
 
-Run the security regression suite in a temporary profile with Bash or Git Bash. It covers credential routing, storage failures, redirects, SDK log redaction and release verification.
+Run these checks from the repository root with Bash or Git Bash. The installer test uses a temporary directory and leaves your PATH alone. On Windows it requires PowerShell 7 (`pwsh.exe`). The security regression suite uses a temporary profile. It covers credential routing, storage failures, redirects, SDK log redaction and release verification.
 
 ```sh
+bash scripts/test-install.sh
 bash scripts/test-security.sh
 ```
 

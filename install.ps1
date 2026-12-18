@@ -18,7 +18,8 @@ param(
   [string]$Dir = $(if ($env:DARIO_INSTALL_DIR) { $env:DARIO_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "dario\bin" }),
   [switch]$AliasClaude,
   [switch]$NoAliasClaude,
-  [string]$Local = "",
+  [ValidateNotNullOrEmpty()]
+  [string]$Local,
   [switch]$NoPathUpdate,
   [switch]$Uninstall
 )
@@ -29,24 +30,25 @@ $Repo = if ($env:DARIO_REPO) { $env:DARIO_REPO } else { "rrxlb/dario" }
 $BinName = "dario.exe"
 $AliasName = "claude.exe"
 $BackupName = "claude.claude-code.bak.exe"
+$Dir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Dir)
 $Dest = Join-Path $Dir $BinName
 $AliasDest = Join-Path $Dir $AliasName
 $BackupDest = Join-Path $Dir $BackupName
 $MarkerPath = Join-Path $Dir ".claude-managed-by-dario"
 
 if ($Uninstall) {
-  if (Test-Path $Dest) {
-    Remove-Item -Force $Dest
+  if (Test-Path -LiteralPath $Dest) {
+    Remove-Item -Force -LiteralPath $Dest
     Write-Host "Removed $Dest"
   } else {
     Write-Host "$Dest is not installed."
   }
-  if (Test-Path $MarkerPath) {
-    if (Test-Path $AliasDest) { Remove-Item -Force $AliasDest }
-    Remove-Item -Force $MarkerPath
+  if (Test-Path -LiteralPath $MarkerPath) {
+    if (Test-Path -LiteralPath $AliasDest) { Remove-Item -Force -LiteralPath $AliasDest }
+    Remove-Item -Force -LiteralPath $MarkerPath
     Write-Host "Removed $AliasDest"
-    if (Test-Path $BackupDest) {
-      Move-Item -Force $BackupDest $AliasDest
+    if (Test-Path -LiteralPath $BackupDest) {
+      Move-Item -Force -LiteralPath $BackupDest -Destination $AliasDest
       Write-Host "Restored original claude.exe from $BackupDest"
     }
   }
@@ -54,12 +56,25 @@ if ($Uninstall) {
 }
 
 New-Item -ItemType Directory -Force -Path $Dir | Out-Null
-$Stage = Join-Path $Dir (".dario.tmp." + $PID + ".exe")
+$Stage = Join-Path $Dir (".dario.tmp." + [Guid]::NewGuid().ToString("N") + ".exe")
+
+function Install-StagedBinary {
+  if ([System.IO.File]::Exists($Dest)) {
+    # PowerShell converts $null to an empty backup path for string parameters.
+    [System.IO.File]::Replace($Stage, $Dest, [NullString]::Value)
+  } else {
+    [System.IO.File]::Move($Stage, $Dest)
+  }
+}
 
 if ($Local) {
-  if (-not (Test-Path $Local)) { throw "Local binary not found: $Local" }
-  Copy-Item -Force $Local $Stage
-  Move-Item -Force $Stage $Dest
+  if (-not (Test-Path -LiteralPath $Local -PathType Leaf)) { throw "Local binary not found: $Local" }
+  try {
+    [System.IO.File]::Copy((Get-Item -LiteralPath $Local).FullName, $Stage)
+    Install-StagedBinary
+  } finally {
+    [System.IO.File]::Delete($Stage)
+  }
   Write-Host "Installed dario from $Local -> $Dest"
 } else {
   $Arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
@@ -97,11 +112,12 @@ if ($Local) {
     if ($Actual -ne $Expected) {
       throw "Checksum mismatch for $Asset (expected $Expected, got $Actual)"
     }
-    Move-Item -Force $DlPath $Stage
-    Move-Item -Force $Stage $Dest
+    [System.IO.File]::Copy($DlPath, $Stage)
+    Install-StagedBinary
     Write-Host "Installed dario -> $Dest (sha256 verified)"
   } finally {
-    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $TmpDir
+    [System.IO.File]::Delete($Stage)
+    Remove-Item -LiteralPath $TmpDir -Recurse -Force -ErrorAction SilentlyContinue
   }
 }
 
@@ -139,16 +155,16 @@ if ($NoAliasClaude) {
 }
 
 if ($WantAlias) {
-  if ((Test-Path $AliasDest) -and -not (Test-Path $MarkerPath)) {
-    Move-Item -Force $AliasDest $BackupDest
+  if ((Test-Path -LiteralPath $AliasDest) -and -not (Test-Path -LiteralPath $MarkerPath)) {
+    Move-Item -Force -LiteralPath $AliasDest -Destination $BackupDest
     Write-Host "Backed up existing $AliasDest -> $BackupDest"
   }
   try {
     New-Item -ItemType HardLink -Path $AliasDest -Target $Dest -Force | Out-Null
   } catch {
-    Copy-Item -Force $Dest $AliasDest
+    Copy-Item -Force -LiteralPath $Dest -Destination $AliasDest
   }
-  Set-Content -Path $MarkerPath -Value "dario" -NoNewline
+  Set-Content -LiteralPath $MarkerPath -Value "dario" -NoNewline
   Write-Host "Installed $AliasDest -> dario (running 'claude' now launches dario)"
 
   $Resolved = Get-Command claude -ErrorAction SilentlyContinue
