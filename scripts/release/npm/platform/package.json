@@ -7,7 +7,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/dario-codes/dario.git"
+    "url": "git+https://github.com/rrxlb/dario.git"
   },
   "files": ["__BINARY__", "README.md"]
 }

@@ -1,12 +1,80 @@
 # Dario Code
 
-Dario Code (`dario`) is a native Rust implementation of the Claude Code CLI, compatible with Claude Code 2.1.346.
+[rrxlb/dario](https://github.com/rrxlb/dario) is a security-focused fork of Dario Code, a native Rust CLI compatible with Claude Code 2.1.346. It supports project `CLAUDE.md` files, tools, hooks, skills and MCP servers. The CLI runs without Node.js or Bun.
 
-Run `dario --continue` in any existing Claude Code project to pick up where you left off. Your `CLAUDE.md` files, permission rules, hooks, plugins, skills, and MCP servers work as they are. No Node.js or Bun runtime is needed, and Anthropic telemetry is removed.
+## Install from source
 
-## Benchmarks
+Build from this repository to get the fork’s changes. There are no prebuilt binaries on the [fork’s releases page](https://github.com/rrxlb/dario/releases) yet.
 
-Paired offline runs (`--model haiku`, excluding model inference time) against Claude Code 2.1.346 across 42 workloads on three hosts: macOS arm64 (Mac Studio), Linux arm64, and Linux x86_64. Dario was faster with lower peak memory across all 126 host-workload pairs.
+Install Git, Rust 1.100 or later and a C/C++ toolchain. Use Xcode Command Line Tools on macOS, GCC or Clang on Linux, or Visual Studio Build Tools with the C++ workload on Windows. The CI toolchain is Rust 1.100.1.
+
+### macOS and Linux
+
+```sh
+git clone https://github.com/rrxlb/dario.git
+cd dario
+cargo build --release --locked --bin claude &&
+  sh install.sh --local target/release/claude --no-alias-claude
+export PATH="$HOME/.local/bin:$PATH"
+dario --version
+```
+
+The installer puts `dario` in `~/.local/bin`. Add that directory to your shell profile to keep it on your PATH.
+
+### Windows PowerShell
+
+```powershell
+git clone https://github.com/rrxlb/dario.git
+Set-Location dario
+cargo build --release --locked --bin claude
+if ($LASTEXITCODE -ne 0) { throw "Build failed" }
+.\install.ps1 -Local .\target\release\claude.exe -NoAliasClaude
+dario --version
+```
+
+The installer adds `%LOCALAPPDATA%\dario\bin` to your user PATH. Open a new terminal if an existing session cannot find `dario`.
+
+### Sign in and choose a profile
+
+Run `dario auth login` to sign in, then run `dario` from your project. Use `dario --continue` to resume your most recent Dario session. The commands above leave an existing `claude` executable alone.
+
+Dario defaults to `~/.dario/`, with global settings in `~/.dario/.claude.json`. Existing Claude Code logins, key approvals and sessions are not imported automatically. If you already set `CLAUDE_CONFIG_DIR` or `CLAUDE_SECURESTORAGE_CONFIG_DIR`, check those overrides before signing in. Use a separate directory for each profile.
+
+| Platform | Default login storage |
+| --- | --- |
+| Windows | Windows Credential Manager |
+| macOS | macOS Keychain |
+| Linux | Secret Service via `/usr/bin/secret-tool` (install `libsecret-tools` on Debian or Ubuntu) |
+
+On Linux, unlock your desktop keyring before signing in. A failed secure write leaves plaintext storage disabled. On Linux hosts without a keyring, you can explicitly select file storage by setting `DARIO_ALLOW_PLAINTEXT_CREDENTIALS=1` in the launch environment. This writes unencrypted secrets to `.credentials.json` with mode `0600`. Use the same storage setting for login, normal use and logout.
+
+For a custom API gateway, supply `ANTHROPIC_BASE_URL` and its dedicated key or token together in one trusted source, such as the launch environment. Use HTTPS for remote gateways. HTTP is limited to loopback for development. Project settings cannot supply credential helpers or change authentication destinations.
+
+### Update or uninstall
+
+Self-updates are disabled by default. To update a clean checkout, run `git pull --ff-only` from the repository directory and repeat the build and local installation steps for your platform. Close running Dario sessions before replacing the binary.
+
+To remove Dario, run `sh install.sh --uninstall` on macOS or Linux, or `.\install.ps1 -Uninstall` in PowerShell from this checkout. The installer leaves profile data in place. Sign out first if you want to remove your saved login.
+
+## What is included
+
+- Interactive and fullscreen terminal UI, prompt history search, `/diff`, `/compact`, `/rewind`, `/agents`, `/workflows`, `/mcp`, `/plugin`, `/schedule`, `/config`, and screen-reader mode.
+- Built-in tools (`Read`, `Edit`, `Write`, `Bash`, `Glob`, `Grep`, `NotebookEdit`, `WebFetch`, `WebSearch`, `Task`, `Cron*`, `Monitor`) with embedded `bfs`, `ugrep`, and `ripgrep`.
+- Permission modes (`default`, `acceptEdits`, `plan`, `dontAsk`, `auto`, `bypassPermissions`), Bash AST safety analysis, OS sandboxing (`sandbox-exec` on macOS, `bwrap`/`socat` on Linux), and hooks.
+- MCP client and server (`stdio`, SSE, Streamable HTTP, OAuth/XAA, connector tasks), plugins, marketplaces, skills, mods, Code Mode, Remote Control, and macOS Computer Use.
+- First-party Anthropic API, Amazon Bedrock, Google Vertex AI, and Microsoft Foundry providers.
+
+## Deliberate differences
+
+- **No telemetry.** All Anthropic telemetry, analytics, and remote GrowthBook feature-flag fetches are stripped.
+- **Safer crash recovery.** Before any tool with side effects runs, Dario writes a durable safety marker and audit entry so a crash leaves the call marked pending rather than letting `--resume` silently drop or rerun it. `~/.dario/.claude.json` uses `F_FULLFSYNC` on macOS.
+- **Stricter file deny rules.** `Write(...)` deny rules are enforced rather than advisory, `Edit(...)` deny rules follow symlinks to their real target, and bare `Edit` / `Edit(*)` denies also block Bash file redirections.
+- **No on-disk PowerShell command staging on Windows.** Pre-started PowerShell helpers receive commands over a private pipe instead of a signed file in `session-env/`.
+- **Branding.** Welcome banners and window titles identify the binary as `Dario Code`.
+
+## Upstream benchmarks
+
+These results were reported by the original Dario project before this fork’s security changes. Paired offline runs (`--model haiku`, excluding model inference time) against Claude Code 2.1.346 across 42 workloads on three hosts: macOS arm64 (Mac Studio), Linux arm64, and Linux x86_64. Dario was faster with lower peak memory across all 126 host-workload pairs.
 
 ### Core workloads (macOS arm64 medians)
 
@@ -39,90 +107,15 @@ On Linux arm64 and x86_64, `tui-startup` drops to 32.8 ms (vs 102.7 ms on arm64)
 
 Peak RSS during live Computer Use sessions sits around 98 to 113 MiB, compared to 264 to 335 MiB in Claude Code 2.1.346.
 
-## Install
-
-Prebuilt binaries are published on GitHub Releases for macOS (`arm64`, `x64`), Linux (`x64`, `arm64`, glibc and musl), and Windows (`x64`, `arm64`), verified with SHA-256 checksums.
-
-### macOS and Linux
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/dario-codes/dario/main/install.sh | sh
-```
-
-Installs `dario` to `~/.local/bin/dario` and asks whether you also want `claude` to launch Dario. To control that without prompting:
-
-```sh
-# Install only `dario` (leave existing `claude` untouched)
-curl -fsSL https://raw.githubusercontent.com/dario-codes/dario/main/install.sh | sh -s -- --no-alias-claude
-
-# Also alias `claude` -> `dario` (backs up any existing `claude` binary)
-curl -fsSL https://raw.githubusercontent.com/dario-codes/dario/main/install.sh | sh -s -- --alias-claude
-```
-
-### Windows (PowerShell)
-
-```powershell
-irm https://raw.githubusercontent.com/dario-codes/dario/main/install.ps1 | iex
-```
-
-### Updating and uninstalling
-
-Update in place from GitHub Releases (verifies `manifest.json` SHA-256 before replacing the binary):
-
-```sh
-dario update
-```
-
-Remove Dario and restore any backed-up `claude` binary:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/dario-codes/dario/main/install.sh | sh -s -- --uninstall
-```
-
-### Running side by side with Claude Code
-
-Start a new session with `dario`, or resume one with `dario --resume` or `dario --continue`. Sign in with `dario auth login` if you are not already authenticated.
-
-Both binaries read and write `~/.claude/` and `~/.claude.json`, so sessions, hooks, skills, and MCP servers move back and forth. Set `CLAUDE_CONFIG_DIR` if you want an isolated profile.
-
-### Build from source
-
-Requires Rust 1.100+ and a C/C++ toolchain (Xcode Command Line Tools on macOS, `cc`/`clang` on Linux, MSVC on Windows).
-
-On macOS and Linux:
-
-```sh
-cargo build --release --locked --bin claude
-sh install.sh --local target/release/claude --no-alias-claude
-export PATH="$HOME/.local/bin:$PATH"
-```
-
-On Windows (PowerShell):
-
-```powershell
-cargo build --release --locked --bin claude
-.\install.ps1 -Local .\target\release\claude.exe -NoAliasClaude
-```
-
-## What is included
-
-- Interactive and fullscreen terminal UI, prompt history search, `/diff`, `/compact`, `/rewind`, `/agents`, `/workflows`, `/mcp`, `/plugin`, `/schedule`, `/config`, and screen-reader mode.
-- Built-in tools (`Read`, `Edit`, `Write`, `Bash`, `Glob`, `Grep`, `NotebookEdit`, `WebFetch`, `WebSearch`, `Task`, `Cron*`, `Monitor`) with embedded `bfs`, `ugrep`, and `ripgrep`.
-- Permission modes (`default`, `acceptEdits`, `plan`, `dontAsk`, `auto`, `bypassPermissions`), Bash AST safety analysis, OS sandboxing (`sandbox-exec` on macOS, `bwrap`/`socat` on Linux), and hooks.
-- MCP client and server (`stdio`, SSE, Streamable HTTP, OAuth/XAA, connector tasks), plugins, marketplaces, skills, mods, Code Mode, Remote Control, and macOS Computer Use.
-- First-party Anthropic API, Amazon Bedrock, Google Vertex AI, and Microsoft Foundry providers.
-
-## Deliberate differences
-
-- **No telemetry.** All Anthropic telemetry, analytics, and remote GrowthBook feature-flag fetches are stripped.
-- **Safer crash recovery.** Before any tool with side effects runs, Dario writes a durable safety marker and audit entry so a crash leaves the call marked pending rather than letting `--resume` silently drop or rerun it. `~/.claude.json` uses `F_FULLFSYNC` on macOS.
-- **Stricter file deny rules.** `Write(...)` deny rules are enforced rather than advisory, `Edit(...)` deny rules follow symlinks to their real target, and bare `Edit` / `Edit(*)` denies also block Bash file redirections.
-- **No on-disk PowerShell command staging on Windows.** Pre-started PowerShell helpers receive commands over a private pipe instead of a signed file in `session-env/`.
-- **Branding.** Welcome banners and window titles identify the binary as `Dario Code`.
-
 ## Testing
 
-Run the Rust unit and integration test suite:
+Run the security regression suite in a temporary profile with Bash or Git Bash. It covers credential routing, storage failures, redirects, SDK log redaction and release verification.
+
+```sh
+bash scripts/test-security.sh
+```
+
+Run the full Rust test suite separately.
 
 ```sh
 cargo test --locked --bin claude
@@ -130,7 +123,7 @@ cargo test --locked --bin claude
 
 ## Contributing
 
-Issues and pull requests are welcome. Include the command, flags, and minimal reproducer for bug reports. Changes should not weaken existing permission or sandbox checks.
+[Issues](https://github.com/rrxlb/dario/issues) and [pull requests](https://github.com/rrxlb/dario/pulls) are welcome. Include the command, flags, and minimal reproducer for bug reports. Changes should not weaken existing permission or sandbox checks.
 
 ## License
 

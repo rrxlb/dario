@@ -37,7 +37,7 @@ const FEDSTART_MIRROR: &str = "https://claude.fedstart.com/claude-downloads";
 const MIRROR_REFUSAL: &str =
     "Your organization's downloadsMirrorUrl setting must be https://claude.fedstart.com/claude-downloads. Ask your admin to correct it.";
 const NO_RELEASES_CONFIGURED: &str =
-    "Auto-updates are disabled in this build (CLAUDE_RUST_RELEASES_URL is not configured).";
+    "Self-updates are disabled in this build. Rebuild from https://github.com/rrxlb/dario.";
 
 pub(crate) fn releases_base() -> Result<String, String> {
     releases_base_for(mirror_setting().as_deref())

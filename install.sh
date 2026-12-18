@@ -2,7 +2,7 @@
 # Installer for dario (claude-rust native Rust build) on macOS and Linux.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/dario-codes/dario/main/install.sh | sh
+#   sh install.sh --local target/release/claude --no-alias-claude
 #
 # Options (or env vars):
 #   --version <tag>       Release tag to install (default: latest; env: DARIO_VERSION)
@@ -15,7 +15,7 @@
 
 set -eu
 
-REPO="${DARIO_REPO:-dario-codes/dario}"
+REPO="${DARIO_REPO:-rrxlb/dario}"
 BIN_NAME="dario"
 ALIAS_NAME="claude"
 INSTALL_DIR="${DARIO_INSTALL_DIR:-$HOME/.local/bin}"
@@ -320,31 +320,6 @@ case ":$PATH:" in
     say "  export PATH=\"$INSTALL_DIR:\$PATH\""
     ;;
 esac
-
-# Optional GitHub star prompt when `gh` is installed, signed in, and a TTY is reachable.
-if [ "${DARIO_NO_STAR:-0}" != "1" ] && command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
-  STAR_TTY=""
-  if [ -t 0 ]; then
-    STAR_TTY="/dev/stdin"
-  elif [ -r /dev/tty ] && [ -w /dev/tty ]; then
-    STAR_TTY="/dev/tty"
-  fi
-  if [ -n "$STAR_TTY" ] && ! gh api "user/starred/$REPO" >/dev/null 2>&1; then
-    say ""
-    printf "Star %s on GitHub? [y/N]: " "$REPO" > /dev/tty 2>/dev/null || \
-      printf "Star %s on GitHub? [y/N]: " "$REPO"
-    STAR_REPLY=""
-    if IFS= read -r STAR_REPLY < "$STAR_TTY"; then
-      case "$STAR_REPLY" in
-        y|Y|yes|YES|Yes)
-          if gh api -X PUT "user/starred/$REPO" >/dev/null 2>&1; then
-            say "Starred $REPO — thank you!"
-          fi
-          ;;
-      esac
-    fi
-  fi
-fi
 
 say ""
 say "Done. Run '$BIN_NAME' to start."

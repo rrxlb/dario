@@ -1,7 +1,7 @@
 # claude-rust
 
 A native Rust build of the Claude Code CLI. Source and releases:
-https://github.com/dario-codes/dario
+https://github.com/rrxlb/dario
 
 ```sh
 npm install -g __PACKAGE__

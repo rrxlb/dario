@@ -1,0 +1,2 @@
+install.sh text eol=lf
+scripts/test-security.sh text eol=lf

@@ -1,7 +1,7 @@
 # Installer for dario (claude-rust native Rust build) on Windows.
 #
 # Usage:
-#   irm https://raw.githubusercontent.com/dario-codes/dario/main/install.ps1 | iex
+#   .\install.ps1 -Local .\target\release\claude.exe -NoAliasClaude
 #
 # Parameters (or env vars):
 #   -Version <tag>      Release tag to install (default: latest; env: DARIO_VERSION)
@@ -9,6 +9,7 @@
 #   -AliasClaude        Also launch dario when running 'claude' without prompting (env: DARIO_ALIAS_CLAUDE=1)
 #   -NoAliasClaude      Install 'dario' only; skip the 'claude' prompt (env: DARIO_ALIAS_CLAUDE=0)
 #   -Local <path>       Install from a local .exe instead of downloading
+#   -NoPathUpdate       Leave the user and process PATH unchanged
 #   -Uninstall          Remove dario and restore any backed-up claude.exe
 
 [CmdletBinding()]
@@ -18,12 +19,13 @@ param(
   [switch]$AliasClaude,
   [switch]$NoAliasClaude,
   [string]$Local = "",
+  [switch]$NoPathUpdate,
   [switch]$Uninstall
 )
 
 $ErrorActionPreference = "Stop"
 
-$Repo = if ($env:DARIO_REPO) { $env:DARIO_REPO } else { "dario-codes/dario" }
+$Repo = if ($env:DARIO_REPO) { $env:DARIO_REPO } else { "rrxlb/dario" }
 $BinName = "dario.exe"
 $AliasName = "claude.exe"
 $BackupName = "claude.claude-code.bak.exe"
@@ -106,7 +108,7 @@ if ($Local) {
 # Ensure $Dir is in the user's PATH.
 $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
 $Parts = if ($UserPath) { $UserPath -split ";" | Where-Object { $_ } } else { @() }
-if ($Parts -notcontains $Dir) {
+if (-not $NoPathUpdate -and $Parts -notcontains $Dir) {
   $NewPath = (@($Dir) + $Parts) -join ";"
   [Environment]::SetEnvironmentVariable("Path", $NewPath, "User")
   $env:Path = "$Dir;$env:Path"
@@ -116,9 +118,11 @@ if ($Parts -notcontains $Dir) {
 # Optional: also launch dario when running 'claude' (replaces Claude Code).
 $WantAlias = $false
 $EnvAlias = $env:DARIO_ALIAS_CLAUDE
-if ($AliasClaude -or $EnvAlias -in @("1", "true", "yes", "y")) {
+if ($NoAliasClaude) {
+  $WantAlias = $false
+} elseif ($AliasClaude -or $EnvAlias -in @("1", "true", "yes", "y")) {
   $WantAlias = $true
-} elseif ($NoAliasClaude -or $EnvAlias -in @("0", "false", "no", "n")) {
+} elseif ($EnvAlias -in @("0", "false", "no", "n")) {
   $WantAlias = $false
 } elseif ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
   $Existing = Get-Command claude -ErrorAction SilentlyContinue
@@ -152,23 +156,6 @@ if ($WantAlias) {
     Write-Host "Note: '$($Resolved.Source)' appears before '$Dir' in PATH; place '$Dir' first so 'claude' resolves to dario."
   }
   Write-Host "Undo anytime: .\install.ps1 -Uninstall"
-}
-
-if ($env:DARIO_NO_STAR -ne "1" -and [Environment]::UserInteractive -and (Get-Command gh -ErrorAction SilentlyContinue)) {
-  $null = & gh auth status 2>$null
-  if ($LASTEXITCODE -eq 0) {
-    $null = & gh api "user/starred/$Repo" 2>$null
-    if ($LASTEXITCODE -ne 0) {
-      Write-Host ""
-      $StarReply = Read-Host "Star $Repo on GitHub? [y/N]"
-      if ($StarReply -match '^(y|yes)$') {
-        $null = & gh api -X PUT "user/starred/$Repo" 2>$null
-        if ($LASTEXITCODE -eq 0) {
-          Write-Host "Starred $Repo — thank you!"
-        }
-      }
-    }
-  }
 }
 
 Write-Host ""

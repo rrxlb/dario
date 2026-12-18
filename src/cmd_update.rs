@@ -1121,7 +1121,18 @@ fn update_npm(kind: InstallType, channel: &str, shown: &str, policy: &Policy, st
     1
 }
 
+fn updates_configured() -> bool {
+    if updater::configured_releases_base().is_some() {
+        return true;
+    }
+    err("Self-updates are disabled in this build. Rebuild from https://github.com/rrxlb/dario and rerun the local installer.\n");
+    false
+}
+
 pub async fn run(settings: Option<&str>, sources: Option<&str>, bare: bool) -> i32 {
+    if !updates_configured() {
+        return 1;
+    }
     let cwd = std::env::current_dir().unwrap_or_else(|_| home());
     let loaded = config::load_settings(&cwd, settings, sources, bare);
     let setting = |key: &str| {
@@ -1235,12 +1246,12 @@ mod tests {
         assert_eq!(std::fs::read(&dest).unwrap(), payload);
         assert!(current_release_platform().is_some());
         assert_eq!(
-            crate::release_verify::github_asset_url("https://github.com/dario-codes/dario/releases", "2.1.347", "darwin-arm64"),
-            "https://github.com/dario-codes/dario/releases/download/v2.1.347/claude-darwin-arm64"
+            crate::release_verify::github_asset_url("https://github.com/rrxlb/dario/releases", "2.1.347", "darwin-arm64"),
+            "https://github.com/rrxlb/dario/releases/download/v2.1.347/claude-darwin-arm64"
         );
         assert_eq!(
-            crate::release_verify::github_asset_url("https://github.com/dario-codes/dario/releases", "2.1.347", "win32-x64"),
-            "https://github.com/dario-codes/dario/releases/download/v2.1.347/claude-win32-x64.exe"
+            crate::release_verify::github_asset_url("https://github.com/rrxlb/dario/releases", "2.1.347", "win32-x64"),
+            "https://github.com/rrxlb/dario/releases/download/v2.1.347/claude-win32-x64.exe"
         );
         let manifest = serde_json::json!({
             "platforms": {
@@ -1313,6 +1324,9 @@ mod tests {
 }
 
 pub(crate) async fn install(rest: &[String]) -> i32 {
+    if !updates_configured() {
+        return 1;
+    }
     use crate::release_verify as verify;
     let target = rest.iter().find(|arg| !arg.starts_with('-')).cloned().unwrap_or_else(|| "latest".to_string());
     out("\nChecking installation\u{2026}\n");

@@ -14,13 +14,13 @@
   },
   "type": "module",
   "license": "MIT",
-  "homepage": "https://github.com/dario-codes/dario",
+  "homepage": "https://github.com/rrxlb/dario",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/dario-codes/dario.git"
+    "url": "git+https://github.com/rrxlb/dario.git"
   },
   "bugs": {
-    "url": "https://github.com/dario-codes/dario/issues"
+    "url": "https://github.com/rrxlb/dario/issues"
   },
   "dependencies": {},
   "optionalDependencies": {},

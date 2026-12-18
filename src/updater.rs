@@ -6,18 +6,19 @@ use std::time::{Duration, Instant};
 
 use crate::config::{self, VERSION};
 
-pub(crate) const DEFAULT_GITHUB_RELEASES: &str = "https://github.com/dario-codes/dario/releases";
+pub(crate) const FORK_RELEASES: &str = "https://github.com/rrxlb/dario/releases";
 pub(crate) const CONFIGURED_RELEASES: Option<&str> = option_env!("CLAUDE_RUST_RELEASES_URL");
 
 pub(crate) fn configured_releases_base() -> Option<String> {
-    match CONFIGURED_RELEASES {
-        Some(raw) => configured_releases_base_from(Some(raw)),
-        None => Some(DEFAULT_GITHUB_RELEASES.to_string()),
-    }
+    configured_releases_base_from(CONFIGURED_RELEASES)
 }
 
+// Source builds stay local. Only an explicit build-time selection of this
+// fork can enable the updater. Runtime settings cannot opt a build in.
 fn configured_releases_base_from(raw: Option<&str>) -> Option<String> {
-    raw.map(str::trim).filter(|url| !url.is_empty()).map(|url| url.trim_end_matches('/').to_string())
+    raw.map(|url| url.trim().trim_end_matches('/'))
+        .filter(|url| *url == FORK_RELEASES)
+        .map(str::to_owned)
 }
 
 pub(crate) fn github_repo_from_releases_base(base: &str) -> Option<&str> {
@@ -957,21 +958,20 @@ mod tests {
     }
 
     #[test]
-    fn default_build_has_no_release_url_and_custom_url_strips_trailing_slash() {
+    fn default_build_has_no_release_url_and_only_the_fork_can_opt_in() {
         assert_eq!(configured_releases_base_from(None), None);
         assert_eq!(configured_releases_base_from(Some("   ")), None);
-        assert_eq!(
-            configured_releases_base_from(Some("https://releases.example.com/claude/")),
-            Some("https://releases.example.com/claude".to_string())
-        );
-        assert_eq!(github_repo_from_releases_base(DEFAULT_GITHUB_RELEASES), Some("dario-codes/dario"));
+        assert_eq!(configured_releases_base_from(Some("https://releases.example.com/claude/")), None);
+        assert_eq!(configured_releases_base_from(Some("https://github.com/other/dario/releases")), None);
+        assert_eq!(configured_releases_base_from(Some("https://github.com/rrxlb/dario/releases/")), Some(FORK_RELEASES.into()));
+        assert_eq!(github_repo_from_releases_base(FORK_RELEASES), Some("rrxlb/dario"));
         assert_eq!(github_repo_from_releases_base("https://releases.example.com/claude"), None);
         assert_eq!(
-            parse_github_redirect_tag("https://github.com/dario-codes/dario/releases/tag/v2.1.346"),
+            parse_github_redirect_tag("https://github.com/rrxlb/dario/releases/tag/v2.1.346"),
             Some("2.1.346".to_string())
         );
-        assert_eq!(parse_github_redirect_tag("/dario-codes/dario/releases/tag/2.1.350-rc.1?x=1"), Some("2.1.350-rc.1".to_string()));
-        assert_eq!(parse_github_redirect_tag("https://github.com/dario-codes/dario/releases"), None);
+        assert_eq!(parse_github_redirect_tag("/rrxlb/dario/releases/tag/2.1.350-rc.1?x=1"), Some("2.1.350-rc.1".to_string()));
+        assert_eq!(parse_github_redirect_tag("https://github.com/rrxlb/dario/releases"), None);
     }
 
     #[test]
