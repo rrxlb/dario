@@ -32,9 +32,8 @@ fn run_in_child(name: &str) -> Option<(String, Vec<Value>)> {
     std::fs::set_permissions(&security, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::write(config.join("settings.json"), r#"{"disableDeepLinkRegistration":"disable"}"#).unwrap();
     let bodies = root.join("bodies.json");
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
+    let output = crate::api::isolated_network_test()
         .args(["--exact", name, "--nocapture", "--test-threads=1"])
-        .env_clear()
         .env(CHILD, "1")
         .env(BODIES, &bodies)
         .env("HOME", &home)

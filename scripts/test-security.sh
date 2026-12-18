@@ -34,6 +34,7 @@ cargo test --locked --bin claude "$@" \
   api::lane::tests:: \
   config::settings_guards:: \
   config::project_env:: \
+  skills::install_probe_tests::a_kept_install_probe_gives_way_to_each_change_it_was_read_from \
   config::global_root_shared_tests:: \
   keychain:: \
   mcp_oauth:: \

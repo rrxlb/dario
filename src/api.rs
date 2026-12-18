@@ -8405,17 +8405,21 @@ fn cost_with(org: Option<&crate::model_switch::OrgPricing>, model: &str, usage: 
 }
 
 #[cfg(test)]
+pub(crate) fn isolated_network_test() -> std::process::Command {
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child.env_clear();
+    // Winsock needs SystemRoot to load the local TCP provider.
+    #[cfg(windows)]
+    child.env("SystemRoot", std::env::var_os("SystemRoot").expect("Windows system directory"));
+    // Unoptimized async test frames can exceed the default worker stack.
+    #[cfg(debug_assertions)]
+    child.env("RUST_MIN_STACK", "33554432");
+    child
+}
+
+#[cfg(test)]
 mod stream_drain_tests {
     use super::*;
-
-    fn isolated_network_test() -> std::process::Command {
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-        child.env_clear();
-        // Winsock needs SystemRoot to load the local TCP provider.
-        #[cfg(windows)]
-        child.env("SystemRoot", std::env::var_os("SystemRoot").expect("Windows system directory"));
-        child
-    }
 
     fn full_stream(text: &str) -> String {
         let frame = |event: &str, data: Value| format!("event: {event}\ndata: {data}\n\n");

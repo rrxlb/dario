@@ -7218,7 +7218,8 @@ mod install_probe_tests {
         assert_eq!(loaded(), none);
         if cfg!(unix) {
             let home = dir.join("home");
-            write_config(&home.join(".claude"), &moved, true);
+            write_config(&home.join(".claude"), &plugin, true);
+            write_config(&home.join(".dario"), &moved, true);
             std::env::remove_var("CLAUDE_CONFIG_DIR");
             std::env::set_var("HOME", &home);
             assert_eq!(loaded(), vec![("probe".to_string(), moved.clone(), "probe@market".to_string())]);

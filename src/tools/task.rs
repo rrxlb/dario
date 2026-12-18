@@ -4233,7 +4233,9 @@ fn spawn_background<F, Fut>(
         sessions.get(&bg.task_id).expect("background agent is registered").cancellation.clone()
     };
     note_agent_task_running(&rt, &bg);
-    let _ = std::thread::Builder::new().name("claude-agent-bg".into()).stack_size(8 * 1024 * 1024).spawn(move || {
+    // Unoptimized builds retain larger async frames across the nested agent loop.
+    let stack_mib = if cfg!(debug_assertions) { 32 } else { 8 };
+    let _ = std::thread::Builder::new().name("claude-agent-bg".into()).stack_size(stack_mib * 1024 * 1024).spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build();

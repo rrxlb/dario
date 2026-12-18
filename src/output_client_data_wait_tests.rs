@@ -100,9 +100,8 @@ fn a_single_shot_turn_with_no_saved_client_data_waits_for_it_before_its_first_re
     if std::env::var_os("PRINT_CLIENT_DATA_CHILD").is_none() {
         let dir = std::env::temp_dir().join(format!("print-client-data-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("config")).unwrap();
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
+        let status = crate::api::isolated_network_test()
             .args(["--exact", "output::client_data_wait_tests::a_single_shot_turn_with_no_saved_client_data_waits_for_it_before_its_first_request"])
-            .env_clear()
             .env("PATH", &dir)
             .env("HOME", &dir)
             .env("CLAUDE_CONFIG_DIR", dir.join("config"))
