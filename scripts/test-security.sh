@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Run from the repository root. Extra arguments are Cargo options, e.g. --release.
+set -euo pipefail
+
+# Scope the temporary profile to the test process. Cargo and compiler
+# wrappers still need their normal home directories to locate the toolchain.
+if [[ ${1:-} == --run ]]; then
+  shift
+  sandbox=$(mktemp -d "${TMPDIR:-/tmp}/dario-security.XXXXXXXX")
+  trap 'rm -rf -- "$sandbox"' EXIT
+  mkdir -p "$sandbox/cfg" "$sandbox/xdg"
+
+  # Keep the real profile and provider settings out of this run.
+  unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL ANTHROPIC_CUSTOM_HEADERS
+  unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_REFRESH_TOKEN CLAUDE_SECURESTORAGE_CONFIG_DIR
+  unset DARIO_ALLOW_PLAINTEXT_CREDENTIALS
+  export HOME="$sandbox" USERPROFILE="$sandbox"
+  export CLAUDE_CONFIG_DIR="$sandbox/cfg" XDG_CONFIG_HOME="$sandbox/xdg"
+
+  "$@"
+  exit
+fi
+
+# The credential store cache and several sign-in stubs are process-wide.
+cargo test --locked --bin claude "$@" \
+  --config 'target."cfg(all())".runner=["bash","scripts/test-security.sh","--run"]' \
+  -- --test-threads=1 \
+  api::credential_origin:: \
+  api::custom_headers_tests:: \
+  api::custom_headers_helper:: \
+  api::stream_drain_tests::skip_auth_defers_tier_checks_until_bedrock_refuses_twice \
+  api::stream_drain_tests::telemetry_off_announces_a_long_retry_before_sleeping \
+  api::sdk_log:: \
+  api::lane::tests:: \
+  config::settings_guards:: \
+  config::project_env:: \
+  config::global_root_shared_tests:: \
+  keychain:: \
+  mcp_oauth:: \
+  oauth::tests:: \
+  gateway_signin::tests:: \
+  startup_fetch::tests::connector_notice \
+  http_custom_credentials_ \
+  cross_origin_redirect_cannot_ \
+  configured_get_redirects_keep_secrets_on_origin_only \
+  reader_runs_only_after_sandbox_verification \
+  updater::tests::default_build \
+  cmd_update::tests::github \
+  release_verify::tests:: \
+  api_key_approval_uses_the_whole_key \
+  wif::tests:: \
+  gateway_discovery_rejects_a_different_port_before_connecting

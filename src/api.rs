@@ -8408,6 +8408,15 @@ fn cost_with(org: Option<&crate::model_switch::OrgPricing>, model: &str, usage: 
 mod stream_drain_tests {
     use super::*;
 
+    fn isolated_network_test() -> std::process::Command {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.env_clear();
+        // Winsock needs SystemRoot to load the local TCP provider.
+        #[cfg(windows)]
+        child.env("SystemRoot", std::env::var_os("SystemRoot").expect("Windows system directory"));
+        child
+    }
+
     fn full_stream(text: &str) -> String {
         let frame = |event: &str, data: Value| format!("event: {event}\ndata: {data}\n\n");
         [
@@ -8463,9 +8472,9 @@ mod stream_drain_tests {
         if std::env::var_os(CHILD).is_none() {
             let dir = std::env::temp_dir().join(format!("retry-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir(&dir).unwrap();
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
+            let output = isolated_network_test()
                 .args(["--exact", "api::stream_drain_tests::telemetry_off_announces_a_long_retry_before_sleeping"])
-                .env_clear().current_dir(&dir).env("HOME", &dir).env("USERPROFILE", &dir)
+                .current_dir(&dir).env("HOME", &dir).env("USERPROFILE", &dir)
                 .env("CLAUDE_CONFIG_DIR", &dir).env("DISABLE_TELEMETRY", "1")
                 .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1").env(CHILD, "1")
                 .output().unwrap();
@@ -8511,9 +8520,8 @@ mod stream_drain_tests {
         if std::env::var_os(CHILD).is_none() {
             let dir = std::env::temp_dir().join(format!("provider-tier-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&dir).unwrap();
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
+            let output = isolated_network_test()
                 .args(["--exact", "api::stream_drain_tests::skip_auth_defers_tier_checks_until_bedrock_refuses_twice"])
-                .env_clear()
                 .current_dir(&dir)
                 .env("HOME", &dir)
                 .env("USERPROFILE", &dir)

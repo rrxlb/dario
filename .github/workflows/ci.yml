@@ -62,9 +62,16 @@ jobs:
           cargo clippy --locked --release --bins
           cargo clippy --locked --release --tests
 
-      # Tests get a private home and config dir, as the local lanes give them,
-      # so nothing reads or writes the runner's own ~/.claude.
+      # Report these separately while platform-specific failures still make
+      # the full suite red. Reuse the same release test binary for both runs.
+      - name: Security regressions
+        id: security
+        shell: bash
+        run: bash scripts/test-security.sh --release
+
+      # A security regression must not hide results from the rest of the suite.
       - name: Test
+        if: ${{ !cancelled() && steps.security.outcome != 'skipped' }}
         shell: bash
         run: |
           set -euo pipefail
