@@ -1006,7 +1006,7 @@ fn strictest(merged: &mut Doc, tiers: &[&Doc]) {
     }
 }
 
-const CREDENTIAL_HELPERS: [&str; 7] =
+pub(crate) const CREDENTIAL_HELPERS: [&str; 7] =
     ["apiKeyHelper", "customHeadersHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "otelHeadersHelper", "proxyAuthHelper"];
 
 fn highest_only(key: &str) -> bool {

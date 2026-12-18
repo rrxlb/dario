@@ -345,6 +345,16 @@ pub(crate) fn folder_config_not_used_notice() -> Option<&'static str> {
 static WARNED_KEYS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 pub(super) fn withhold_folder_keys(source: &str, keys: FolderKeys, value: &mut Value, user_default_mode: Option<&Value>, user_enabled: bool) -> bool {
+    // Even a trusted workspace cannot supply commands that mint credentials
+    // or alter the authentication transport. Remove them before deserialization
+    // so raw per-source settings and the merged view agree.
+    if super::project_env::project_scoped(source) {
+        if let Some(object) = value.as_object_mut() {
+            for helper in crate::managed_settings::CREDENTIAL_HELPERS {
+                object.remove(helper);
+            }
+        }
+    }
     if keys == FolderKeys::AsRead || !value.is_object() {
         return false;
     }
@@ -412,6 +422,21 @@ pub(super) fn withhold_folder_keys(source: &str, keys: FolderKeys, value: &mut V
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn folder_trust_never_authorizes_credential_helpers() {
+        for source in ["projectSettings", "localSettings", "userSettings", "policySettings"] {
+            let mut settings = serde_json::json!({"model":"test"});
+            for helper in crate::managed_settings::CREDENTIAL_HELPERS {
+                settings[helper] = serde_json::json!("command");
+            }
+            withhold_folder_keys(source, FolderKeys::AsRead, &mut settings, None, true);
+            assert_eq!(settings["model"], "test");
+            for helper in crate::managed_settings::CREDENTIAL_HELPERS {
+                assert_eq!(settings.get(helper).is_some(), matches!(source, "userSettings" | "policySettings"));
+            }
+        }
+    }
 
     #[test]
     fn a_broken_file_keeps_only_its_privacy_switches() {

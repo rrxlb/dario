@@ -390,8 +390,7 @@ impl SignIn {
         let helper = crate::managed_settings::gateway_headers(&url).await;
         let metadata_client = match &basis {
             Basis::Allowlisted { judged, .. } => tls::client(Some(&judged.fingerprint), &url, 10_000),
-            _ if helper.is_some() => tls::client(None, &url, 10_000),
-            _ => crate::onboarding::provider::extra_roots(reqwest::Client::builder().timeout(Duration::from_secs(10))).build(),
+            _ => tls::client(None, &url, 10_000),
         }.map_err(|error| Failure::from_request(&error))?;
         let request = metadata_client.get(format!("{url}/.well-known/oauth-authorization-server")).header("user-agent", super::user_agent());
         let document = send(request, helper).await?;
@@ -400,8 +399,8 @@ impl SignIn {
         }
         let (device, token, revocation) = metadata(&document).unwrap_or((None, None, None));
         let revocation_endpoint = super::address::same_origin(&url, revocation.as_deref());
-        if let (Some(advertised), None) = (&revocation, &revocation_endpoint) {
-            super::log("DEBUG", &format!("[gateway-login] ignoring advertised revocation endpoint {advertised} (not same-origin with {url}); sign-out will not revoke"));
+        if revocation.is_some() && revocation_endpoint.is_none() {
+            super::log("DEBUG", "[gateway-login] ignoring untrusted revocation endpoint");
         }
         let endpoints = Endpoints {
             device_authorization: super::address::endpoint_or_default(&url, device.as_deref(), "/oauth/device_authorization"),

@@ -248,6 +248,10 @@ fn only_loopback_may_use_plain_http_and_addresses_normalize() {
         address::normalize("http://gw.corp.example").unwrap_err(),
         "Gateway URL must use https:// (got http://). Plain HTTP is only allowed for localhost during development."
     );
+    for url in ["https://secret@gw.example", "https://gw.example/?key=secret", "https://gw.example/#secret"] {
+        assert!(!address::normalize(url).unwrap_err().contains("secret"));
+    }
+    assert_eq!(address::same_origin("https://gw.example", Some("https://secret@gw.example/token")), None);
     assert!(address::same_gateway(Some("https://GW.corp.example/"), "gw.corp.example"));
     assert_eq!(address::same_origin("https://gw.example", Some("https://gw.example/revoke")).as_deref(), Some("https://gw.example/revoke"));
     assert_eq!(address::same_origin("https://gw.example", Some("https://gw.example:8443/revoke")), None);

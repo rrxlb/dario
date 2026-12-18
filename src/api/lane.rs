@@ -130,6 +130,81 @@ impl Lane {
         matches!(self, Lane::FirstParty | Lane::Gateway)
     }
 
+    pub(super) fn base_variable(&self) -> &'static str {
+        match self {
+            Lane::FirstParty | Lane::Gateway => "ANTHROPIC_BASE_URL",
+            Lane::Bedrock(..) => "ANTHROPIC_BEDROCK_BASE_URL",
+            Lane::Mantle(..) => "ANTHROPIC_BEDROCK_MANTLE_BASE_URL",
+            Lane::AnthropicAws(..) => "ANTHROPIC_AWS_BASE_URL",
+            Lane::Vertex(..) => "ANTHROPIC_VERTEX_BASE_URL",
+            Lane::AnthropicGoogleCloud(..) => "ANTHROPIC_GOOGLE_CLOUD_BASE_URL",
+            Lane::Foundry(..) => "ANTHROPIC_FOUNDRY_BASE_URL",
+        }
+    }
+
+    pub(super) fn permits_headers(&self, base: &str, name: &str, value: &str) -> bool {
+        if self.uses_session_credential() {
+            super::credential_origin::paired(base, name, value)
+        } else {
+            super::credential_origin::paired_at(self.base_variable(), base, name, value)
+        }
+    }
+
+    // An endpoint override cannot opt in to ambient cloud credentials.
+    // Compare against the exact service origin, including the selected region.
+    pub(super) fn permits_cloud_auth(&self, base: &str) -> bool {
+        use super::credential_origin::{matches, paired_at};
+
+        let paired = |name: &str, value: &str| paired_at(self.base_variable(), base, name, value);
+        let aws = |region: &str, service: &str, suffix: &str, auth: &BedrockAuth, key: &str| {
+            if region_shaped(region).is_some() && matches(&format!("https://{service}.{region}.{suffix}"), base) {
+                return true;
+            }
+            match auth {
+                BedrockAuth::Signed(_) => false,
+                BedrockAuth::Bearer(token) => paired(key, token),
+                BedrockAuth::Skip => refresh::waits(self).is_none() && self.creds().is_none(),
+            }
+        };
+        match self {
+            Lane::FirstParty | Lane::Gateway => true,
+            Lane::Bedrock(b, _) => aws(&b.region, "bedrock-runtime", "amazonaws.com", &b.auth, "AWS_BEARER_TOKEN_BEDROCK"),
+            Lane::Mantle(a, _) | Lane::AnthropicAws(a, _) => {
+                let (service, key) = if matches!(self, Lane::Mantle(..)) {
+                    ("bedrock-mantle", "AWS_BEARER_TOKEN_BEDROCK")
+                } else {
+                    ("aws-external-anthropic", "ANTHROPIC_AWS_API_KEY")
+                };
+                aws(&a.region, service, "api.aws", &a.auth, key)
+                    && a.skip_authorization.as_deref().is_none_or(|token| paired("ANTHROPIC_AUTH_TOKEN", token))
+            }
+            Lane::Vertex(v, _) => {
+                (v.token.is_none() && refresh::waits(self).is_none())
+                    || (region_shaped(&v.region).is_some() && matches(&format!("https://{}-aiplatform.googleapis.com", v.region), base))
+            }
+            Lane::AnthropicGoogleCloud(g, _) => {
+                if flag("CLAUDE_CODE_SKIP_ANTHROPIC_GOOGLE_CLOUD_AUTH") {
+                    g.token.as_deref().is_none_or(|token| paired("ANTHROPIC_AUTH_TOKEN", token))
+                } else {
+                    matches("https://claude.googleapis.com", base)
+                }
+            }
+            Lane::Foundry(f, _) => {
+                if env("ANTHROPIC_FOUNDRY_RESOURCE").is_some_and(|resource| {
+                    foundry_resource_name(&resource) && matches(&format!("https://{resource}.services.ai.azure.com"), base)
+                }) {
+                    return true;
+                }
+                match &f.auth {
+                    FoundryAuth::ApiKey(key) => paired("ANTHROPIC_FOUNDRY_API_KEY", key),
+                    FoundryAuth::Bearer(token) if token == "skip-foundry-auth" => true,
+                    FoundryAuth::Bearer(token) => paired("ANTHROPIC_FOUNDRY_AUTH_TOKEN", token),
+                    FoundryAuth::Organization => false,
+                }
+            }
+        }
+    }
+
     pub fn passes_env_api_key(&self) -> bool {
         matches!(self, Lane::Vertex(..))
     }
@@ -935,6 +1010,25 @@ mod tests {
             },
             None,
         )
+    }
+
+    #[test]
+    fn ambient_cloud_credentials_are_bound_to_the_selected_service() {
+        let mut aws = bedrock("us-east-1");
+        if let Lane::Bedrock(b, _) = &mut aws {
+            b.auth = BedrockAuth::Signed(Creds { access_key: "test".into(), secret_key: "test".into(), session_token: None });
+        }
+        let mut google = vertex("us-east5", Some("test"));
+        if let Lane::Vertex(v, _) = &mut google { v.token = Some("synthetic".into()); }
+        for (lane, host) in [
+            (aws, "bedrock-runtime.us-east-1.amazonaws.com"),
+            (google, "us-east5-aiplatform.googleapis.com"),
+        ] {
+            assert!(lane.permits_cloud_auth(&format!("https://{host}:443/v1")));
+            assert!(!lane.permits_cloud_auth(&format!("https://{host}.invalid")));
+            assert!(!lane.permits_cloud_auth(&format!("https://{host}:444")));
+            assert!(!lane.permits_cloud_auth("http://127.0.0.1:8080"));
+        }
     }
 
     #[test]

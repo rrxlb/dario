@@ -8,9 +8,12 @@ pub(crate) fn normalize(input: &str) -> Result<String, String> {
     let trimmed = input.trim();
     let lower = trimmed.to_ascii_lowercase();
     let full = if lower.starts_with("http://") || lower.starts_with("https://") { trimmed.to_string() } else { format!("https://{trimmed}") };
-    let url = Url::parse(&full).map_err(|_| format!("\"{full}\" cannot be parsed as a URL."))?;
+    let url = Url::parse(&full).map_err(|_| "Invalid gateway URL.".to_string())?;
     if url.scheme() == "http" && !loopback_name(url.host_str().unwrap_or_default()) {
         return Err("Gateway URL must use https:// (got http://). Plain HTTP is only allowed for localhost during development.".into());
+    }
+    if !crate::api::credential_origin::valid_base(url.as_str()) {
+        return Err("Gateway URL must not contain credentials, a query or a fragment.".into());
     }
     Ok(url.as_str().trim_end_matches('/').to_string())
 }
@@ -26,16 +29,15 @@ pub(crate) fn hostname(url: &str) -> String {
 
 pub(crate) fn same_origin(base: &str, endpoint: Option<&str>) -> Option<String> {
     let endpoint = endpoint.filter(|endpoint| !endpoint.is_empty())?;
-    let (Ok(left), Ok(right)) = (Url::parse(endpoint), Url::parse(base)) else { return None };
-    (left.origin() == right.origin()).then(|| endpoint.to_string())
+    crate::api::credential_origin::matches(base, endpoint).then(|| endpoint.to_string())
 }
 
 pub(crate) fn endpoint_or_default(base: &str, advertised: Option<&str>, default_path: &str) -> String {
     if let Some(endpoint) = same_origin(base, advertised) {
         return endpoint;
     }
-    if let Some(advertised) = advertised.filter(|advertised| !advertised.is_empty()) {
-        super::log("DEBUG", &format!("[gateway-login] ignoring advertised endpoint {advertised} (not same-origin with {base}); using {default_path}"));
+    if advertised.is_some_and(|value| !value.is_empty()) {
+        super::log("DEBUG", &format!("[gateway-login] ignoring untrusted advertised endpoint, using {default_path}"));
     }
     format!("{base}{default_path}")
 }

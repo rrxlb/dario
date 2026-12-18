@@ -3345,6 +3345,9 @@ impl ApiClient {
             bail!("API base URL requires HTTPS (or HTTP on loopback), without credentials, query or fragment.");
         }
         credential.check_origin(&lane, &base_url)?;
+        if lane.refusal().as_ref().is_none_or(lane::credential_refusal) && !lane.permits_cloud_auth(&base_url) {
+            bail!("Provider credentials are not authorized for this origin. Configure a dedicated credential with the custom endpoint.");
+        }
         transport::report_invalid_proxy();
         let http = api_http_client(true)?;
         repair::select_provider(lane.name());
@@ -3423,7 +3426,7 @@ impl ApiClient {
         if self.lane.uses_session_credential() && !credential_origin::matches(&self.base_url, request.url().as_str()) {
             return Err(SendError::Helper("Request does not match credential origin"));
         }
-        let helper = custom_headers_helper::model().await;
+        let helper = custom_headers_helper::model(&self.lane, &self.base_url).await;
         let client = if helper.is_some() {
             helper_http_client()?
         } else {
@@ -3435,7 +3438,7 @@ impl ApiClient {
                 None => &self.http,
             }
         };
-        let log = sdk_log::Request::start(&request, &self.base_url, limit);
+        let log = sdk_log::Request::start(&request, limit);
         // Insert helper secrets only at the original destination, after logging
         // and mod routing, but before the provider signs the final headers.
         let dispatch = |mut request: reqwest::Request| {
@@ -4010,7 +4013,7 @@ impl ApiClient {
         }
         headers.push(("anthropic-version".into(), "2023-06-01".into()));
         headers.push(("User-Agent".into(), format!("claude-code/{}", config::VERSION)));
-        for (name, value) in custom_headers(&std::env::var("ANTHROPIC_CUSTOM_HEADERS").unwrap_or_default()).into_iter().filter(|(_, value)| !value.is_empty()) {
+        for (name, value) in self.scoped_headers().into_iter().filter(|(_, value)| !value.is_empty()) {
             headers.retain(|(own, _)| !own.eq_ignore_ascii_case(&name));
             headers.push((name, value));
         }
@@ -4138,6 +4141,14 @@ impl ApiClient {
         self.lane.request_url(&self.base_url, model, &self.model, stream)
     }
 
+    fn scoped_headers(&self) -> Vec<(String, String)> {
+        let Ok(raw) = std::env::var(CUSTOM_HEADERS_SOURCE) else { return Vec::new() };
+        if !self.lane.permits_headers(&self.base_url, CUSTOM_HEADERS_SOURCE, &raw) {
+            return Vec::new();
+        }
+        custom_headers(&raw)
+    }
+
     fn headers_retry(
         &self,
         req: reqwest::RequestBuilder,
@@ -4147,7 +4158,7 @@ impl ApiClient {
         include_agent_id: bool,
         session_id: Option<&str>,
     ) -> reqwest::RequestBuilder {
-        let custom = custom_headers(&std::env::var("ANTHROPIC_CUSTOM_HEADERS").unwrap_or_default());
+        let custom = self.scoped_headers();
         let mut req = req;
         for (name, value) in self.header_list(timeout, retry, connection, include_agent_id, session_id, &custom) {
             req = req.header(name, value);
@@ -4774,7 +4785,7 @@ impl ApiClient {
                 bail!(message);
             }
         }
-        self.require_auth_with(&custom_headers(&std::env::var("ANTHROPIC_CUSTOM_HEADERS").unwrap_or_default()))
+        self.require_auth_with(&self.scoped_headers())
     }
 
     fn require_auth_with(&self, custom: &[(String, String)]) -> Result<()> {
@@ -4829,7 +4840,7 @@ impl ApiClient {
     }
 
     fn stored_login_bearer(&self) -> Option<String> {
-        let custom = custom_headers(&std::env::var("ANTHROPIC_CUSTOM_HEADERS").unwrap_or_default());
+        let custom = self.scoped_headers();
         match self.auth() {
             Some(Auth::Bearer(token))
                 if self.refreshable()
@@ -4851,7 +4862,7 @@ impl ApiClient {
             return Err(self.login_ended_error());
         }
         let stored = crate::oauth::load();
-        let custom = custom_headers(&std::env::var("ANTHROPIC_CUSTOM_HEADERS").unwrap_or_default());
+        let custom = self.scoped_headers();
         let store_hint = refused_login_answer(status, message)
             && stored.as_ref().is_some_and(|stored| crate::oauth::inference_scope(&stored.scopes))
             && anthropic_base_url()
@@ -4870,7 +4881,7 @@ impl ApiClient {
     }
 
     fn check_headers(&self) -> Result<()> {
-        let custom = custom_headers(&std::env::var("ANTHROPIC_CUSTOM_HEADERS").unwrap_or_default());
+        let custom = self.scoped_headers();
         let desktop = desktop_app_version();
         let entrypoint = attribution::requested_entrypoint().unwrap_or(&self.entrypoint);
         let suspect = custom.iter().any(|(name, value)| header_name_refused(name) || header_text_suspect(value))
@@ -7144,7 +7155,7 @@ impl ApiClient {
             let request = self.headers_retry(self.http.post(url), timeout, attempt, "close", true, session_id)
                 .anthropic_beta(betas)
                 .json(body);
-            let helper = custom_headers_helper::model().await;
+            let helper = custom_headers_helper::model(&self.lane, &self.base_url).await;
             let mut request = request.build()?;
             if let Some(helper) = &helper {
                 helper.apply(request.headers_mut());

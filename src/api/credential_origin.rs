@@ -8,15 +8,15 @@ use super::DEFAULT_BASE_URL;
 // differ, but credentials must never cross schemes, hosts or effective ports.
 fn endpoint(value: &str) -> Option<Url> {
     let url = Url::parse(value).ok()?;
-    let host = url.host_str()?;
+    allowed_endpoint(&url).then_some(url)
+}
+
+pub(crate) fn allowed_endpoint(url: &Url) -> bool {
+    let Some(host) = url.host_str() else { return false };
     let local = host == "localhost" || host == "[::1]"
         || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback());
-    if !url.username().is_empty() || url.password().is_some()
-        || !(url.scheme() == "https" || url.scheme() == "http" && local)
-    {
-        return None;
-    }
-    Some(url)
+    url.username().is_empty() && url.password().is_none()
+        && (url.scheme() == "https" || url.scheme() == "http" && local)
 }
 
 pub(crate) fn valid_base(value: &str) -> bool {
@@ -38,8 +38,12 @@ pub(super) fn paired(base: &str, name: &str, value: &str) -> bool {
     paired_at("ANTHROPIC_BASE_URL", base, name, value)
 }
 
+fn is_helper(name: &str) -> bool {
+    matches!(name, "apiKeyHelper" | super::custom_headers_helper::SETTING)
+}
+
 pub(super) fn paired_at(variable: &str, base: &str, name: &str, value: &str) -> bool {
-    if name != "apiKeyHelper"
+    if !is_helper(name)
         && config::launch_env(variable).is_some_and(|url| matches(&url, base))
         && config::launch_env(name).as_deref() == Some(value)
     {
@@ -53,7 +57,7 @@ fn paired_setting(sources: &[(String, Value)], variable: &str, base: &str, name:
         if !matches!(source.as_str(), "userSettings" | "flagSettings" | "policySettings") {
             return false;
         }
-        let credential = if name == "apiKeyHelper" {
+        let credential = if is_helper(name) {
             settings.get(name)
         } else {
             settings.get("env").and_then(|env| env.get(name))
@@ -90,11 +94,18 @@ mod tests {
     fn a_custom_provider_key_must_be_paired_in_one_trusted_source() {
         let base = "https://provider.invalid/v1";
         let key = "ANTHROPIC_API_KEY";
-        let setting = json!({"apiKeyHelper":"helper", "env":{"ANTHROPIC_BASE_URL":base, "ANTHROPIC_API_KEY":"synthetic"}});
+        let setting = json!({
+            "apiKeyHelper":"helper", "customHeadersHelper":"get-headers",
+            "env":{"ANTHROPIC_BASE_URL":base, "ANTHROPIC_API_KEY":"synthetic", "ANTHROPIC_CUSTOM_HEADERS":"X-Token: test"}
+        });
         for source in ["userSettings", "flagSettings", "policySettings"] {
             let sources = [(source.into(), setting.clone())];
             assert!(paired_setting(&sources, "ANTHROPIC_BASE_URL", base, key, "synthetic"));
             assert!(paired_setting(&sources, "ANTHROPIC_BASE_URL", base, "apiKeyHelper", "helper"));
+            for (name, value) in [("customHeadersHelper", "get-headers"), ("ANTHROPIC_CUSTOM_HEADERS", "X-Token: test")] {
+                assert!(paired_setting(&sources, "ANTHROPIC_BASE_URL", base, name, value));
+                assert!(!paired_setting(&sources, "ANTHROPIC_BASE_URL", "https://other.invalid", name, value));
+            }
             assert!(!paired_setting(&sources, "ANTHROPIC_BASE_URL", base, key, "other"));
             assert!(!paired_setting(&sources, "ANTHROPIC_BASE_URL", "https://other.invalid", key, "synthetic"));
         }

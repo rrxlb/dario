@@ -203,8 +203,11 @@ impl Sent {
     }
 }
 
-pub(super) async fn model() -> Option<Sent> {
+pub(super) async fn model(lane: &super::Lane, base: &str) -> Option<Sent> {
     let helper = MODEL.lock().unwrap_or_else(|error| error.into_inner()).clone()?;
+    if !lane.permits_headers(base, SETTING, &helper.command) {
+        return None;
+    }
     Some(Sent { entry: helper.get().await, helper })
 }
 

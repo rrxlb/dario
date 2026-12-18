@@ -532,67 +532,26 @@ impl Answer {
     }
 }
 
-fn http_client() -> reqwest::Client {
+// Keep the construction error until a network operation actually needs the
+// client. A default client would silently restore automatic redirects.
+type OAuthClient = reqwest::Result<reqwest::Client>;
+
+fn http_client() -> OAuthClient {
     crate::onboarding::provider::extra_roots(reqwest::Client::builder())
         .timeout(FETCH_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .unwrap_or_default()
 }
 
-const MAX_REDIRECTS: usize = 5;
-
-const REDIRECT_STATUSES: [u16; 5] = [301, 302, 303, 307, 308];
-
-const CONTENT_HEADERS: [&str; 4] = ["content-encoding", "content-language", "content-location", "content-type"];
-
-const REDIRECT_GUARD_GATE: &str = "tengu_playful_snail";
-
-const NOT_WEB_ADDRESS: &str = "Stopped an MCP request because its address is not http or https. Check the server's address in your settings, or ask the server's owner to fix the addresses it gives.";
-const NOT_ENTRY_ADDRESS: &str = "Stopped an MCP request because its address has no http:// or https:// and is not the server address in your settings. Ask the server's owner to fix the addresses it gives.";
-
-fn same_origin(a: &reqwest::Url, b: &str) -> bool {
-    reqwest::Url::parse(b).is_ok_and(|b| a.origin() == b.origin())
-}
-
-fn web_address(url: &reqwest::Url) -> bool {
-    static OPAQUE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^[a-z][a-z0-9+.-]*:\d+(?:[/?#]|$)").expect("opaque address pattern"));
-    matches!(url.scheme(), "http" | "https") || (!matches!(url.scheme(), "data" | "blob" | "s3") && OPAQUE.is_match(url.as_str()))
-}
-
-fn opaque_host(url: &reqwest::Url) -> Option<String> {
-    if matches!(url.scheme(), "http" | "https") || url.has_host() {
-        return None;
-    }
-    let port: String = url.path().chars().take_while(char::is_ascii_digit).collect();
-    (!port.is_empty()).then(|| format!("{}:{port}", url.scheme()))
-}
-
-fn address_guard(url: &reqwest::Url, config: &ServerConfig) -> Result<()> {
-    if !web_address(url) {
-        return Err(anyhow!(NOT_WEB_ADDRESS));
-    }
-    if let Some(host) = opaque_host(url) {
-        let entry = config.url.as_deref().and_then(|entry| reqwest::Url::parse(entry).ok()).and_then(|entry| opaque_host(&entry));
-        if entry.as_deref() != Some(host.as_str()) {
-            return Err(anyhow!(NOT_ENTRY_ADDRESS));
-        }
+fn check_endpoint(url: &reqwest::Url) -> Result<()> {
+    if !crate::api::credential_origin::allowed_endpoint(url) {
+        return Err(anyhow!("MCP OAuth requires HTTPS or loopback HTTP without embedded credentials"));
     }
     Ok(())
 }
 
-fn redirect_allowed(next: &reqwest::Url, current: &reqwest::Url) -> bool {
-    if next.origin() == current.origin() {
-        return true;
-    }
-    current.scheme() == "http" && next.scheme() == "https" && next.host_str() == current.host_str() && next.port().is_none() && current.port().is_none()
-}
-
-fn redirect_origin(url: Option<&reqwest::Url>) -> String {
-    match url.map(|url| url.origin()) {
-        Some(origin) if origin.is_tuple() => origin.ascii_serialization().trim_end_matches('/').to_string(),
-        _ => "an unusable address".into(),
-    }
+fn same_origin(a: &reqwest::Url, b: &str) -> bool {
+    reqwest::Url::parse(b).is_ok_and(|b| a.origin() == b.origin())
 }
 
 fn form_encode(pairs: &[(String, String)]) -> String {
@@ -602,106 +561,49 @@ fn form_encode(pairs: &[(String, String)]) -> String {
 }
 
 async fn fetch(
-    client: &reqwest::Client,
+    client: &OAuthClient,
     config: &ServerConfig,
     method: reqwest::Method,
     url: &reqwest::Url,
     headers: &[(&str, String)],
     body: &Body,
 ) -> Result<Answer> {
-    address_guard(url, config)?;
-    let original_post = method == reqwest::Method::POST;
-    let guarded = method != reqwest::Method::GET
-        && method != reqwest::Method::HEAD
-        && crate::config::growthbook_safe_gate(REDIRECT_GUARD_GATE, true);
-    let empty = Body::Empty;
-    let mut method = method;
-    let mut body = body;
-    let mut drop_content_headers = false;
-    let mut target = url.clone();
-    let mut hops = 0;
-    loop {
-        let build = || {
-            let mut request = client.request(method.clone(), target.clone());
-            // Configured headers follow auth requests to the server's own
-            // origin, never its Authorization.
-            if config.url.as_deref().is_some_and(|server| same_origin(&target, server)) {
-                for (name, value) in &config.headers {
-                    if !name.eq_ignore_ascii_case("authorization") {
-                        request = request.header(name.as_str(), value.as_str());
-                    }
-                }
-            }
-            for (name, value) in headers {
-                if drop_content_headers && CONTENT_HEADERS.iter().any(|header| header.eq_ignore_ascii_case(name)) {
-                    continue;
-                }
-                request = request.header(*name, value.as_str());
-            }
-            match body {
-                Body::Empty => request,
-                Body::Form(pairs) => request.body(form_encode(pairs)),
-                Body::Json(text) => request.body(text.clone()),
-            }
-        };
-        let response = match build().send().await {
-            Ok(response) => response,
-            Err(error) if error.is_connect() || error.is_timeout() => {
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                build().send().await.map_err(|error| anyhow!(error.without_url()))?
-            }
-            Err(error) => return Err(anyhow!(error.without_url())),
-        };
-        let status = response.status().as_u16();
-        let raw_location = REDIRECT_STATUSES
-            .contains(&status)
-            .then(|| response.headers().get(reqwest::header::LOCATION).and_then(|value| value.to_str().ok()).map(str::to_string))
-            .flatten();
-        if guarded {
-            if let Some(raw) = raw_location {
-                let next = target.join(&raw).ok().filter(web_address);
-                match &next {
-                    Some(next) if redirect_allowed(next, &target) => {}
-                    _ => {
-                        let from = redirect_origin(Some(&target));
-                        return Err(anyhow!(
-                            "Stopped an OAuth request, which can hold secrets: {from} redirected it to {}. Ask the owner of {from} to remove that redirect.",
-                            redirect_origin(next.as_ref())
-                        ));
-                    }
-                }
-                if hops == MAX_REDIRECTS {
-                    let from = redirect_origin(Some(&target));
-                    return Err(anyhow!("Stopped an OAuth request: {from} redirected it more than {MAX_REDIRECTS} times. Ask the owner of {from} to fix those redirects."));
-                }
-                if status == 303 || (status < 303 && method == reqwest::Method::POST) {
-                    method = reqwest::Method::GET;
-                    body = &empty;
-                    drop_content_headers = true;
-                }
-                hops += 1;
-                target = next.expect("checked above");
-                continue;
-            }
-        } else {
-            let location = response.headers().get(reqwest::header::LOCATION).and_then(|value| value.to_str().ok()).and_then(|value| target.join(value).ok());
-            if let Some(next) = location.filter(|_| (300..400).contains(&status) && hops < MAX_REDIRECTS) {
-                let follow = if method == reqwest::Method::GET {
-                    matches!(next.scheme(), "http" | "https")
-                } else {
-                    matches!(status, 307 | 308) && next.origin() == target.origin()
-                };
-                if follow {
-                    hops += 1;
-                    target = next;
-                    continue;
+    check_endpoint(url)?;
+    let client = client.as_ref().map_err(|_| anyhow!("Failed to initialize MCP OAuth HTTP client"))?;
+    let build = || {
+        let mut request = client.request(method.clone(), url.clone());
+        if config.url.as_deref().is_some_and(|server| same_origin(url, server)) {
+            for (name, value) in &config.headers {
+                if !name.eq_ignore_ascii_case("authorization") {
+                    request = request.header(name.as_str(), value.as_str());
                 }
             }
         }
-        let body = response.text().await.unwrap_or_default();
-        let answer = Answer { status, body };
-        return Ok(if original_post { normalize_error_body(answer) } else { answer });
+        for (name, value) in headers {
+            request = request.header(*name, value.as_str());
+        }
+        match body {
+            Body::Empty => request,
+            Body::Form(pairs) => request.body(form_encode(pairs)),
+            Body::Json(text) => request.body(text.clone()),
+        }
+    };
+    let response = match build().send().await {
+        Ok(response) => response,
+        Err(error) if error.is_connect() || error.is_timeout() => {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            build().send().await.map_err(|error| anyhow!(error.without_url()))?
+        }
+        Err(error) => return Err(anyhow!(error.without_url())),
+    };
+    // Even a same-origin redirect could replay a grant at a different path.
+    if response.status().is_redirection() {
+        return Err(anyhow!("Stopped an MCP OAuth redirect (HTTP {})", response.status().as_u16()));
     }
+    let status = response.status().as_u16();
+    let body = response.text().await.map_err(|error| anyhow!(error.without_url()))?;
+    let answer = Answer { status, body };
+    Ok(if method == reqwest::Method::POST { normalize_error_body(answer) } else { answer })
 }
 
 fn normalize_error_body(answer: Answer) -> Answer {
@@ -860,7 +762,7 @@ struct Discovery {
     as_metadata: Option<Value>,
 }
 
-async fn fetch_resource_metadata(client: &reqwest::Client, config: &ServerConfig, server_url: &str, metadata_url: Option<&str>) -> Result<Value> {
+async fn fetch_resource_metadata(client: &OAuthClient, config: &ServerConfig, server_url: &str, metadata_url: Option<&str>) -> Result<Value> {
     let base = reqwest::Url::parse(server_url)?;
     let headers = [("MCP-Protocol-Version", PROTOCOL_VERSION.to_string())];
     let target = match metadata_url {
@@ -888,7 +790,7 @@ async fn fetch_resource_metadata(client: &reqwest::Client, config: &ServerConfig
     Ok(value)
 }
 
-async fn fetch_as_metadata(client: &reqwest::Client, config: &ServerConfig, issuer: &str) -> Result<Option<Value>> {
+async fn fetch_as_metadata(client: &OAuthClient, config: &ServerConfig, issuer: &str) -> Result<Option<Value>> {
     let base = reqwest::Url::parse(issuer)?;
     let origin = base.join("/")?;
     let mut candidates = Vec::new();
@@ -917,7 +819,7 @@ async fn fetch_as_metadata(client: &reqwest::Client, config: &ServerConfig, issu
     Ok(None)
 }
 
-async fn discover(client: &reqwest::Client, config: &ServerConfig, server_url: &str, metadata_url: Option<&str>) -> Result<Discovery> {
+async fn discover(client: &OAuthClient, config: &ServerConfig, server_url: &str, metadata_url: Option<&str>) -> Result<Discovery> {
     let resource = fetch_resource_metadata(client, config, server_url, metadata_url).await.ok();
     let authorization_server_url = resource
         .as_ref()
@@ -931,7 +833,7 @@ async fn discover(client: &reqwest::Client, config: &ServerConfig, server_url: &
     Ok(Discovery { authorization_server_url, resource_metadata_url: metadata_url.map(str::to_string), resource_metadata: resource, as_metadata })
 }
 
-async fn flow_metadata(client: &reqwest::Client, config: &ServerConfig, server_url: &str, configured: Option<&str>, metadata_url: Option<&str>) -> Result<Option<Value>> {
+async fn flow_metadata(client: &OAuthClient, config: &ServerConfig, server_url: &str, configured: Option<&str>, metadata_url: Option<&str>) -> Result<Option<Value>> {
     if let Some(configured) = configured {
         if !configured.starts_with("https://") {
             return Err(anyhow!("authServerMetadataUrl must use https:// (got: {configured})"));
@@ -1187,7 +1089,7 @@ pub struct Provider {
     interactive: bool,
     skip_browser_open: bool,
     on_authorization_url: Option<UrlCallback>,
-    http: reqwest::Client,
+    http: OAuthClient,
     state: Option<String>,
     code_verifier: Option<String>,
     metadata: Option<Value>,
@@ -1972,10 +1874,8 @@ impl Provider {
         if !self.interactive {
             return Ok(());
         }
+        check_endpoint(&url)?;
         let target = url.to_string();
-        if !target.starts_with("http://") && !target.starts_with("https://") {
-            return Err(anyhow!("Invalid authorization URL: must use http:// or https:// scheme"));
-        }
         if let Some(callback) = &self.on_authorization_url {
             callback(target.clone());
         }
@@ -3349,6 +3249,50 @@ fn complete_refusal(full_name: &str, input: &Value, refused: bool) -> Option<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn oauth_never_replays_a_grant_or_follows_metadata_redirects() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let client = http_client();
+        for method in [reqwest::Method::POST, reqwest::Method::GET] {
+            let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = reqwest::Url::parse(&format!("http://{}/oauth", origin.local_addr().unwrap())).unwrap();
+            let post = method == reqwest::Method::POST;
+            let location = if post { "/other".into() } else { format!("http://{}/other", other.local_addr().unwrap()) };
+            let fixture = async {
+                let (stream, _) = origin.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+                    if line == "\r\n" { break; }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut bytes = vec![0; length];
+                stream.read_exact(&mut bytes).await.unwrap();
+                if post { assert_eq!(bytes, b"refresh_token=synthetic"); }
+                let reply = format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                stream.get_mut().write_all(reply.as_bytes()).await.unwrap();
+            };
+            let body = if post { Body::Form(vec![("refresh_token".into(), "synthetic".into())]) } else { Body::Empty };
+            let config = ServerConfig::default();
+            let send = fetch(&client, &config, method, &url, &[], &body);
+            tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::select! {
+                    (_, result) = async { tokio::join!(fixture, send) } => {
+                        assert!(result.err().unwrap().to_string().contains("redirect"));
+                    }
+                    _ = other.accept() => panic!("OAuth request crossed origins"),
+                }
+            }).await.unwrap();
+        }
+    }
 
     #[test]
     fn server_key_hashes_type_url_and_headers() {

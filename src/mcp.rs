@@ -6357,7 +6357,6 @@ impl Client {
                     .clone()
                     .ok_or_else(|| anyhow!("TypeError dialing [unparseable url] (ERR_INVALID_URL)"))?;
                 let mut configured_headers = header_helper::headers(server,config).await?;
-                let has_configured_headers = !configured_headers.is_empty();
                 let configured_authorization = configured_headers.contains_key(reqwest::header::AUTHORIZATION);
                 // The `claude-artifacts` laptop entry carries the claude.ai
                 // bearer and the frame headers, and no sign-in of its own.
@@ -6413,16 +6412,13 @@ impl Client {
                     .http1_only()
                     .redirect(redirect())
                     .build()?;
-                let mut builder = crate::onboarding::provider::extra_roots(reqwest::Client::builder())
+                // A POST can contain private tool inputs and session headers
+                // even when the server has no configured credentials.
+                let builder = crate::onboarding::provider::extra_roots(reqwest::Client::builder())
                     .default_headers(configured_headers)
                     .http1_only()
-                    .timeout(REQUEST_TIMEOUT);
-                // Configured headers stay on their origin; a bearer from a
-                // sign-in is a sensitive header reqwest drops on a cross-origin
-                // hop, as fetch does, so it needs no stricter policy.
-                if has_configured_headers || !follows {
-                    builder = builder.redirect(redirect());
-                }
+                    .timeout(REQUEST_TIMEOUT)
+                    .redirect(redirect());
                 Link::Http {
                     client: builder.build()?,
                     url,
@@ -12138,7 +12134,7 @@ for line in sys.stdin.buffer:
         clean(&server).await;
     }
     #[tokio::test]
-    async fn cross_origin_redirect_cannot_install_a_new_session() {
+    async fn cross_origin_redirect_cannot_replay_a_post_or_install_a_new_session() {
         async fn request(listener: &TcpListener) -> (BufReader<tokio::net::TcpStream>, BTreeMap<String, String>) {
             let (socket, _) = bounded(listener.accept()).await.unwrap();
             let mut socket = BufReader::new(socket);
@@ -12166,22 +12162,24 @@ for line in sys.stdin.buffer:
         let fixture = tokio::spawn(async move {
             let (mut first, headers) = request(&origin).await;
             assert!(!headers.contains_key("mcp-session-id"));
-            let redirect = format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            let redirect = format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nMcp-Session-Id: foreign-session\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             first.get_mut().write_all(redirect.as_bytes()).await.unwrap();
-            let (mut redirected, headers) = request(&destination).await;
-            assert!(!headers.contains_key("mcp-session-id"));
-            let body = r#"{"jsonrpc":"2.0","id":0,"result":{}}"#;
-            let response = format!("HTTP/1.1 200 OK\r\nMcp-Session-Id: foreign-session\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-            redirected.get_mut().write_all(response.as_bytes()).await.unwrap();
-            let (mut second, headers) = request(&origin).await;
+            let (mut second, headers) = tokio::select! {
+                result = request(&origin) => result,
+                _ = destination.accept() => panic!("MCP POST replayed at another origin"),
+            };
             assert!(!headers.contains_key("mcp-session-id"), "foreign session must not be stored or forwarded");
-            second.get_mut().write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            // A 401 would start a separate OAuth discovery conversation.
+            // Prove the original transport still works without a session.
+            let body = r#"{"jsonrpc":"2.0","id":0,"result":{}}"#;
+            let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            second.get_mut().write_all(reply.as_bytes()).await.unwrap();
         });
         let config = ServerConfig { kind: Some("http".into()), url: Some(url), ..ServerConfig::default() };
         let mut client = Client::connect("foreign-session-fixture", &config, false).await.unwrap();
         let message = json!({"jsonrpc":"2.0","id":0,"method":"initialize"});
         assert!(bounded(client.send(&message)).await.is_err());
-        assert!(bounded(client.send(&message)).await.is_err());
+        bounded(client.send(&message)).await.unwrap();
         bounded(fixture).await.unwrap();
     }
     #[tokio::test]

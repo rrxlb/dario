@@ -81,10 +81,7 @@ fn configured(value: Option<&str>) -> (Level, Option<String>) {
         Some(level) => (level, None),
         None => (
             Level::Warn,
-            Some(format!(
-                "process.env['ANTHROPIC_LOG'] was set to {}, expected one of [\"off\",\"error\",\"warn\",\"info\",\"debug\"]",
-                serde_json::Value::String(value.to_string())
-            )),
+            Some("Invalid ANTHROPIC_LOG level. Expected off, error, warn, info or debug.".to_string()),
         ),
     }
 }
@@ -203,7 +200,7 @@ fn connection_lines(id: &str, url: &str, elapsed_ms: u128, aborted: bool, messag
     ]
 }
 
-fn sending_record(request: &reqwest::Request, _base: &str, timeout: std::time::Duration) -> Shown {
+fn sending_record(request: &reqwest::Request, timeout: std::time::Duration) -> Shown {
     let url = log_url(request.url());
     let path = log_path(request.url());
     let body = request.body().and_then(reqwest::Body::as_bytes).map(body_record);
@@ -227,12 +224,12 @@ fn sending_record(request: &reqwest::Request, _base: &str, timeout: std::time::D
 }
 
 impl Request {
-    pub(crate) fn start(request: &reqwest::Request, base: &str, timeout: std::time::Duration) -> Request {
+    pub(crate) fn start(request: &reqwest::Request, timeout: std::time::Duration) -> Request {
         let random = uuid::Uuid::new_v4().as_u128() as u32 & 0x00ff_ffff;
         let logger = Logger::current();
         let id = format!("log_{random:06x}");
         if logger.enabled(Level::Debug) {
-            logger.write(Level::Debug, &format!("[{id}] sending request"), Some(&sending_record(request, base, timeout)));
+            logger.write(Level::Debug, &format!("[{id}] sending request"), Some(&sending_record(request, timeout)));
         }
         Request {
             logger,
@@ -492,10 +489,9 @@ mod tests {
         assert_eq!(configured(Some("off")), (Level::Off, None));
         assert_eq!(configured(None), (Level::Warn, None));
         assert_eq!(configured(Some("")), (Level::Warn, None));
-        assert_eq!(
-            configured(Some("verbose")),
-            (Level::Warn, Some("process.env['ANTHROPIC_LOG'] was set to \"verbose\", expected one of [\"off\",\"error\",\"warn\",\"info\",\"debug\"]".to_string()))
-        );
+        let (level, warning) = configured(Some("private-misconfigured-token"));
+        assert_eq!(level, Level::Warn);
+        assert!(!warning.unwrap().contains("private-"));
         let logger = Logger { level: Level::Info, sink: Sink::Console, prefixed: false };
         assert!(logger.enabled(Level::Info) && logger.enabled(Level::Warn) && !logger.enabled(Level::Debug));
         assert!(!Logger { level: Level::Off, sink: Sink::Console, prefixed: false }.enabled(Level::Error));
@@ -539,7 +535,7 @@ mod tests {
         let payload = r#"{"model":"claude-private-model","messages":[{"content":"private-message"}],"system":"private-system",
             "metadata":{"id":"private-id"},"private-field":"private-value","stream":"private-stream","max_tokens":256}"#;
         *request.body_mut() = Some(reqwest::Body::from(payload));
-        let record = sending_record(&request, "https://gateway.example", std::time::Duration::from_secs(1));
+        let record = sending_record(&request, std::time::Duration::from_secs(1));
         for line in [node_format(&["sending"], Some(&record)), bun_format(&["sending"], Some(&record))] {
             assert!(!line.contains("private-"));
             assert!(line.contains("https://gateway.example/v1/messages"));
@@ -569,7 +565,7 @@ mod tests {
         *request.body_mut() = Some(reqwest::Body::from(
             r#"{"model":"claude-opus-4-6","max_tokens":32000,"messages":[{"role":"user","content":"hi"}],"system":[{"type":"text","text":"s"}],"metadata":{"user_id":"u"},"context_management":{},"stop_sequences":[],"temperature":1,"stream":true}"#,
         ));
-        let record = sending_record(&request, "https://api.anthropic.com/", std::time::Duration::from_millis(600_000));
+        let record = sending_record(&request, std::time::Duration::from_millis(600_000));
         assert_eq!(
             node_format(&["[log_1] sending request"], Some(&record)),
             "[log_1] sending request {\n  method: 'POST',\n  url: 'https://api.anthropic.com/v1/messages?beta=true',\n  options: {\n    method: 'post',\n    path: '/v1/messages?beta=true',\n    body: {\n      model: 'claude-opus-4-6',\n      max_tokens: 32000,\n      messages: [Array],\n      system: [Array],\n      metadata: [Object],\n      context_management: {},\n      stop_sequences: [],\n      temperature: 1,\n      stream: true\n    },\n    timeout: 600000,\n    signal: AbortSignal {},\n    stream: true\n  },\n  headers: {\n    accept: 'application/json',\n    'anthropic-version': '2023-06-01',\n    'content-type': 'application/json',\n    'x-api-key': '***'\n  }\n}"
@@ -579,7 +575,7 @@ mod tests {
             "[log_1] sending request {\n  method: \"POST\",\n  url: \"https://api.anthropic.com/v1/messages?beta=true\",\n  options: {\n    method: \"post\",\n    path: \"/v1/messages?beta=true\",\n    body: {\n      model: \"claude-opus-4-6\",\n      max_tokens: 32000,\n      messages: [Array ...],\n      system: [Array ...],\n      metadata: [Object ...],\n      context_management: [Object ...],\n      stop_sequences: [],\n      temperature: 1,\n      stream: true,\n    },\n    timeout: 600000,\n    signal: AbortSignal {\n      aborted: false,\n      reason: undefined,\n      onabort: null,\n      throwIfAborted: [Function: throwIfAborted],\n      addEventListener: [Function: addEventListener],\n      removeEventListener: [Function: removeEventListener],\n      dispatchEvent: [Function: dispatchEvent],\n    },\n    stream: true,\n  },\n  headers: {\n    accept: \"application/json\",\n    \"anthropic-version\": \"2023-06-01\",\n    \"content-type\": \"application/json\",\n    \"x-api-key\": \"***\",\n  },\n}"
         );
         let proxied = reqwest::Request::new(reqwest::Method::POST, "https://gateway.example/anthropic/v1/messages?beta=true".parse().unwrap());
-        let Shown::Object(entries) = sending_record(&proxied, "https://gateway.example/anthropic", std::time::Duration::from_millis(5)) else { unreachable!() };
+        let Shown::Object(entries) = sending_record(&proxied, std::time::Duration::from_millis(5)) else { unreachable!() };
         assert_eq!(
             entries[2].1,
             object(&[
