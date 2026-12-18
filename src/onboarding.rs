@@ -1036,9 +1036,8 @@ impl StorageFailure {
     pub(crate) fn store_name(&self) -> &'static str {
         match self.backend {
             "keychain" => "the macOS Keychain",
-            "keychain-with-plaintext-fallback" => "the macOS Keychain or the credentials file",
+            "secret-service" => "the Linux Secret Service",
             "windows-credman" => "Windows Credential Manager",
-            "windows-credman-with-plaintext-fallback" => "Windows Credential Manager or the credentials file",
             "plaintext" => "the credentials file",
             _ => "secure storage",
         }
@@ -3320,7 +3319,7 @@ impl Wizard {
                 let masked = self
                     .api_key
                     .as_deref()
-                    .map(|key| format!("sk-ant-...{}", config::key_fingerprint(key)))
+                    .map(|key| format!("fingerprint {:.19}", config::key_fingerprint(key)))
                     .unwrap_or_default();
                 lines.push(Line::from(vec![
                     Span::raw("  "),

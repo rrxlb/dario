@@ -650,6 +650,10 @@ mod tests {
      #[test]
      fn connector_notice_checks_auth_source_not_organization() {
          if let Ok(expected) = std::env::var("__TEST_CONNECTOR_NOTICE") {
+             let _stub = crate::keychain::stub_security(|_, _| crate::keychain::Run {
+                 exit: Some(0), timed_out: false, signalled: false, stderr: String::new(),
+                 stdout: json!({"claudeAiOauth":{"accessToken":"saved-a", "scopes":["user:inference","user:mcp_servers"]}}).to_string(),
+             });
              let session = Session { print: true, claude_ai: false, api_key: std::env::var("ANTHROPIC_API_KEY").ok() };
              assert!(has_scope(&stored_login().unwrap(), "user:mcp_servers"));
              note_list_eligibility(&session);
@@ -660,9 +664,6 @@ mod tests {
          // Isolate the credential store, environment and process-wide notice.
          let home = std::env::temp_dir().join(format!("connector-test-{}", uuid::Uuid::new_v4()));
          std::fs::create_dir(&home).unwrap();
-         std::fs::write(home.join(".credentials.json"), json!({"claudeAiOauth":{
-             "accessToken":"saved-a", "scopes":["user:inference","user:mcp_servers"]
-         }}).to_string()).unwrap();
          for (org, source, token, expected) in [
              ("a", "CLAUDE_CODE_OAUTH_TOKEN", "saved-a", "no"),
              ("a", "CLAUDE_CODE_OAUTH_TOKEN", "other-a", "no"),

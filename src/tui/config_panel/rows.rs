@@ -622,12 +622,12 @@ impl App {
         }
         if let Ok(key) = std::env::var("ANTHROPIC_API_KEY") {
             if !key.is_empty() {
-                let tail = config::key_fingerprint(&key);
+                let fingerprint = config::key_fingerprint(&key);
                 let approved = global
                     .pointer("/customApiKeyResponses/approved")
                     .and_then(Value::as_array)
-                    .is_some_and(|list| list.iter().any(|value| value.as_str() == Some(&tail)));
-                let mut row = boolean("apiKey", format!("Use custom API key: {tail}"), approved);
+                    .is_some_and(|list| list.iter().any(|value| value.as_str() == Some(&fingerprint)));
+                let mut row = boolean("apiKey", format!("Use custom API key ({fingerprint:.19})"), approved);
                 row.search = Some("Use custom API key");
                 rows.push(row);
             }

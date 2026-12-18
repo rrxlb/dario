@@ -3140,18 +3140,11 @@ pub fn config_dir() -> PathBuf {
     }
     dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join(".claude")
+        .join(".dario")
 }
 
 pub fn global_config_path() -> PathBuf {
-    if let Ok(dir) = std::env::var("CLAUDE_CONFIG_DIR") {
-        if !dir.is_empty() {
-            return PathBuf::from(dir).join(".claude.json");
-        }
-    }
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".claude.json")
+    config_dir().join(".claude.json")
 }
 
 pub fn user_agent() -> String {
@@ -5545,10 +5538,20 @@ pub fn project_entry<'a>(
     entry.as_object_mut().expect("project entry is an object")
 }
 
+/// Persist a digest of the complete key. Storing the last 20 characters
+/// exposed short keys verbatim and conflated keys with a common suffix.
 pub fn key_fingerprint(key: &str) -> String {
-    let chars: Vec<char> = key.chars().collect();
-    let start = chars.len().saturating_sub(20);
-    chars[start..].iter().collect()
+    use sha2::{Digest, Sha256};
+    format!("sha256:{:x}", Sha256::digest(key.as_bytes()))
+}
+
+#[cfg(test)]
+#[test]
+fn api_key_approval_uses_the_whole_key_without_persisting_it() {
+    let suffix = "shared-secret-suffix";
+    assert!(!key_fingerprint(suffix).contains(suffix));
+    assert_ne!(key_fingerprint(&format!("a{suffix}")), key_fingerprint(&format!("b{suffix}")));
+    assert_eq!(key_fingerprint("abc"), "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
 }
 
 pub fn env_key_approved() -> bool {
@@ -7350,7 +7353,12 @@ mod global_root_shared_tests {
         if cfg!(unix) {
             std::env::remove_var("CLAUDE_CONFIG_DIR");
             assert_eq!(*global_root_shared(), serde_json::json!({}));
-            std::fs::write(std::env::current_dir().unwrap().join(".claude.json"), r#"{"n":"home"}"#).unwrap();
+            let home = std::env::current_dir().unwrap();
+            std::fs::write(home.join(".claude.json"), r#"{"n":"legacy"}"#).unwrap();
+            assert_eq!(config_dir(), home.join(".dario"));
+            assert_eq!(*global_root_shared(), serde_json::json!({}));
+            std::fs::create_dir_all(config_dir()).unwrap();
+            std::fs::write(global_config_path(), r#"{"n":"home"}"#).unwrap();
             assert_eq!(n(), "home");
             std::env::set_var("CLAUDE_CONFIG_DIR", a.parent().unwrap());
             assert_eq!(n(), "a");

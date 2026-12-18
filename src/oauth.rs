@@ -1450,6 +1450,7 @@ fn api_key_format_ok(key: &str) -> bool {
 
 fn delete_keychain_api_key() {
     if !cfg!(target_os = "macos") {
+        let _ = mutate_credentials(|root| root.as_object_mut().is_some_and(|obj| obj.remove("primaryApiKey").is_some()));
         return;
     }
     let _ = keychain::security(&["delete-generic-password", "-a", &keychain::account(), "-s", &keychain::service_for("")], None);
@@ -1462,19 +1463,15 @@ pub(crate) fn store_api_key(key: &str) -> Result<()> {
     if !api_key_format_ok(key) {
         bail!("Invalid API key format. API key must contain only alphanumeric characters, dashes, and underscores.");
     }
-    delete_keychain_api_key();
-    let keychain = cfg!(target_os = "macos");
-    if keychain {
+    if cfg!(target_os = "macos") {
         let hex: String = key.bytes().map(|b| format!("{b:02x}")).collect();
         let script = format!("add-generic-password -U -a \"{}\" -s \"{}\" -X \"{hex}\"\n", keychain::account(), keychain::service_for(""));
-        let run = keychain::security(&["-i"], Some(&script));
-        if run.exit != Some(0) {
-            let text = if run.stderr.is_empty() { run.stdout.as_str() } else { run.stderr.as_str() };
-            let lines: Vec<&str> = text.trim().split('\n').map(str::trim).collect();
-            let detail = lines.join("; ");
-            let detail = if detail.is_empty() { String::new() } else { format!(" ({detail})") };
-            bail!("Failed to save API key to macOS Keychain{detail}. Run `claude doctor` to diagnose keychain access.");
-        }
+        keychain::save_console_key(&script)?;
+    } else {
+        mutate_credentials(|root| {
+            root["primaryApiKey"] = Value::String(key.to_string());
+            true
+        })?;
     }
     let fingerprint = config::key_fingerprint(key.trim());
     config::transact_global(|root| {
@@ -1492,9 +1489,7 @@ pub(crate) fn store_api_key(key: &str) -> Result<()> {
         if !approved.iter().any(|item| item.as_str() == Some(fingerprint.as_str())) {
             approved.push(Value::String(fingerprint.clone()));
         }
-        if !keychain {
-            object.insert("primaryApiKey".into(), Value::String(key.to_string()));
-        }
+        object.remove("primaryApiKey");
         object.insert("customApiKeyResponses".into(), json!({"approved": approved, "rejected": rejected}));
         Ok(())
     })
@@ -1529,8 +1524,9 @@ pub(crate) fn stored_api_key() -> Option<String> {
                 return Some(key);
             }
         }
+        return None;
     }
-    config::read_global_root()
+    read_credentials()
         .get("primaryApiKey")
         .and_then(Value::as_str)
         .filter(|key| !key.is_empty())
@@ -2863,13 +2859,10 @@ fn custom_headers_have_auth() -> bool {
     })
 }
 
-fn primary_api_key_in_config() -> bool {
-    if env_nonempty("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST") {
-        return false;
-    }
-    config::read_json_cached(&config::global_config_path())
-        .and_then(|root| root.get("primaryApiKey").and_then(Value::as_str).map(|key| !key.trim().is_empty()))
-        .unwrap_or(false)
+fn primary_api_key_in_store() -> bool {
+    !env_nonempty("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST")
+        && !cfg!(target_os = "macos")
+        && read_credentials().get("primaryApiKey").and_then(Value::as_str).is_some_and(|key| !key.trim().is_empty())
 }
 
 fn api_key_helper_configured() -> bool {
@@ -2884,7 +2877,7 @@ fn api_key_helper_configured() -> bool {
 pub fn signed_in() -> bool {
     load().is_some()
         || crate::config::env_key_approved()
-        || primary_api_key_in_config()
+        || primary_api_key_in_store()
         || env_nonempty("ANTHROPIC_AUTH_TOKEN")
         || env_nonempty("CLAUDE_CODE_OAUTH_TOKEN")
         || api_key_helper_configured()
@@ -3774,7 +3767,7 @@ mod tests {
             }
         });
         assert_eq!(renew_refused("at-locked", false).await, (false, Some(RefreshOutcome::StoreWriteRefused)));
-        let checks = calls.borrow().iter().filter(|call| call.starts_with("-i ") && call.contains("Claude Code-write-check")).count();
+        let checks = calls.borrow().iter().filter(|call| call.starts_with("-i ") && call.contains("Dario Code-write-check")).count();
         assert!(checks >= 1);
         assert!(!calls.borrow().iter().any(|call| call.starts_with("delete-generic-password")));
         let asked = calls.borrow().len();

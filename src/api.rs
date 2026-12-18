@@ -10560,17 +10560,14 @@ mod custom_headers_tests {
         assert_eq!(kind(None), None);
     }
 
-    /// A sandbox that keeps `security` from starting leaves the keychain
-    /// unread; the login in `.credentials.json` still signs the request. With
-    /// no such file the failed read is reported, not a missing login.
     #[test]
-    fn a_plaintext_login_signs_when_the_keychain_cannot_be_read() {
+    fn failed_keychain_read_does_not_authorize_a_plaintext_login() {
         const CHILD: &str = "CLAUDE_TEST_PLAINTEXT_LOGIN_CHILD";
         if std::env::var_os(CHILD).is_none() {
             let dir = std::env::temp_dir().join(format!("plaintext-login-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&dir).unwrap();
             let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "api::custom_headers_tests::a_plaintext_login_signs_when_the_keychain_cannot_be_read"])
+                .args(["--exact", "api::custom_headers_tests::failed_keychain_read_does_not_authorize_a_plaintext_login"])
                 .env_clear().current_dir(&dir).env("HOME", &dir).env("USERPROFILE", &dir)
                 .env("CLAUDE_CONFIG_DIR", &dir).env(CHILD, "1")
                 .output().unwrap();
@@ -10592,9 +10589,9 @@ mod custom_headers_tests {
         std::fs::write(crate::keychain::plaintext_path(), login.to_string()).unwrap();
         crate::keychain::drop_cache();
         *client.credential() = Credential::resolve(None, false).unwrap();
-        assert!(matches!(client.auth(), Some(Auth::Bearer(token)) if token == "plain-token"));
+        assert!(client.auth().is_none());
         assert!(crate::keychain::login_read_unavailable());
-        client.require_auth_with(&[]).unwrap();
+        assert_eq!(client.require_auth_with(&[]).unwrap_err().to_string(), CREDENTIAL_READ_FAILED);
     }
 
     #[test]

@@ -27,10 +27,9 @@ const ITEM_NOT_FOUND: i32 = 44;
 const LOCKED: i32 = 36;
 
 pub(crate) const CREDENTIALS_ITEM: &str = "-credentials";
-const WRITE_CHECK_SERVICE: &str = "Claude Code-write-check";
+const WRITE_CHECK_SERVICE: &str = "Dario Code-write-check";
 const WRITE_CHECK_HEX: &str = "6e6f74206120736563726574";
 pub(crate) const PLAINTEXT_WARNING: &str = "Warning: Storing credentials in plaintext.";
-const SEALING_GATE: &str = "tengu_sorted_hippo";
 const SLOTS: [&str; 2] = ["a", "b"];
 
 fn now_ms() -> i64 {
@@ -39,14 +38,14 @@ fn now_ms() -> i64 {
 
 pub(crate) fn storage_dir() -> PathBuf {
     match std::env::var("CLAUDE_SECURESTORAGE_CONFIG_DIR") {
-        Ok(dir) if dir.is_empty() => PathBuf::from(crate::unicode_norm::nfc(&home_claude().to_string_lossy())),
+        Ok(dir) if dir.is_empty() => PathBuf::from(crate::unicode_norm::nfc(&home_dario().to_string_lossy())),
         Ok(dir) => PathBuf::from(crate::unicode_norm::nfc(&dir)),
         Err(_) => config_dir_nfc(),
     }
 }
 
-fn home_claude() -> PathBuf {
-    crate::platform::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".claude")
+fn home_dario() -> PathBuf {
+    crate::platform::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".dario")
 }
 
 fn config_dir_nfc() -> PathBuf {
@@ -67,9 +66,9 @@ pub(crate) fn service_for(item: &str) -> String {
             None => config_dir_nfc().to_string_lossy().into_owned(),
         };
         let digest = Sha256::digest(dir.as_bytes());
-        format!("-{}", digest.iter().take(4).map(|byte| format!("{byte:02x}")).collect::<String>())
+        format!("-{}", digest.iter().take(16).map(|byte| format!("{byte:02x}")).collect::<String>())
     };
-    format!("Claude Code{}{item}{suffix}", crate::org_state::oauth_environment_suffix())
+    format!("Dario Code{}{item}{suffix}", crate::org_state::oauth_environment_suffix())
 }
 
 pub(crate) fn account() -> String {
@@ -105,24 +104,37 @@ pub(crate) fn security_within(args: &[&str], input: Option<&str>, timeout_ms: i6
     }) {
         return run;
     }
-    run_within("security", args, input, timeout_ms)
+    // A repository-controlled PATH must not select the credential helper.
+    run_within("/usr/bin/security", args, input, timeout_ms)
 }
 
 fn run_within(program: &str, args: &[&str], input: Option<&str>, timeout_ms: i64) -> Run {
-    let spawned = crate::platform::command(program)
-        .args(args)
+    let mut command = crate::platform::command(program);
+    // Use the session bus and loader environment from launch, before any
+    // repository settings were applied. Never pass model credentials through.
+    command.env_clear();
+    for key in ["HOME", "USER", "LANG", "LC_ALL", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "TMPDIR"] {
+        if let Some(value) = crate::config::launch_env_os(key) {
+            command.env(key, value);
+        }
+    }
+    let spawned = command.args(args)
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn();
     let Ok(mut child) = spawned else { return Run::unrun() };
     let pid = child.id();
-    if let (Some(text), Some(mut pipe)) = (input, child.stdin.take()) {
-        let _ = pipe.write_all(text.as_bytes());
-    }
+    // Cover blocked stdin writes with the same deadline as the child.
+    let input = input.map(str::to_owned);
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
-        let _ = sender.send(child.wait_with_output());
+        let write = match (input, child.stdin.take()) {
+            (Some(text), Some(mut pipe)) => pipe.write_all(text.as_bytes()),
+            _ => Ok(()),
+        };
+        let output = child.wait_with_output();
+        let _ = sender.send(write.and(output));
     });
     match receiver.recv_timeout(Duration::from_millis(timeout_ms.max(1) as u64)) {
         Ok(Ok(output)) => Run {
@@ -144,6 +156,13 @@ fn run_within(program: &str, args: &[&str], input: Option<&str>, timeout_ms: i64
 
 pub(crate) fn security(args: &[&str], input: Option<&str>) -> Run {
     security_within(args, input, TIMEOUT_MS)
+}
+
+pub(crate) fn save_console_key(script: &str) -> Result<()> {
+    anyhow::ensure!(script.len() <= STDIN_LIMIT, "API key exceeds the Keychain input limit");
+    // Never echo stderr: the interactive program can quote its input.
+    anyhow::ensure!(security(&["-i"], Some(script)).exit == Some(0), "Failed to save API key to macOS Keychain");
+    Ok(())
 }
 
 /// The Console key is a separate item, without a stale value to serve.
@@ -601,7 +620,6 @@ struct State {
     keychain_holds_item: bool,
     overflow: Option<Overflow>,
     last_sealed: Option<Overflow>,
-    was_sealed: bool,
     reported_lost_key: Option<String>,
     slot_in_use: SlotInUse,
     last_known: Option<Value>,
@@ -619,7 +637,6 @@ impl State {
             keychain_holds_item: false,
             overflow: None,
             last_sealed: None,
-            was_sealed: false,
             reported_lost_key: None,
             slot_in_use: SlotInUse::default(),
             last_known: None,
@@ -645,7 +662,6 @@ impl State {
 
     fn note_pointer(&mut self, item: &Value, at: i64) -> Option<Value> {
         let pointer = pointer_of(item);
-        self.was_sealed |= pointer.is_some();
         if at >= self.slot_in_use.as_of {
             self.slot_in_use = SlotInUse { slot: pointer.as_ref().map(|pointer| pointer_slot(pointer).to_string()), key: pointer.as_ref().map(|pointer| pointer_key(pointer).to_string()), as_of: at };
         }
@@ -866,9 +882,6 @@ fn read_item_strict() -> Said {
             return other;
         }
     };
-    if state.generation == generation && add_script(&user, &service, &data).len() > STDIN_LIMIT {
-        state.was_sealed = false;
-    }
     let pointer = state.note_pointer(&data, started);
     drop(state);
     let second = read_overflow(&user, &service, &pointer, started, budget);
@@ -937,13 +950,6 @@ impl Primary {
     }
 }
 
-fn sealing_on(was_sealed: bool) -> bool {
-    match crate::config::growthbook_feature(SEALING_GATE) {
-        Some(Value::Bool(on)) => on,
-        _ => was_sealed,
-    }
-}
-
 fn primary_update(value: &Value) -> Primary {
     let (service, user) = (service_for(CREDENTIALS_ITEM), account());
     let mut state = STATE.lock();
@@ -953,9 +959,8 @@ fn primary_update(value: &Value) -> Primary {
     let mut script = add_script(&user, &service, &plain);
     let mut sealed_write: Option<Overflow> = None;
     let too_long = script.len() > STDIN_LIMIT;
-    let use_argv = too_long && !sealing_on(state.was_sealed);
     let mut slot_run: Option<Run> = None;
-    if too_long && !use_argv {
+    if too_long {
         let started = now_ms();
         let in_use = state.slot_in_use.clone();
         let last = state.last_sealed.clone();
@@ -989,6 +994,8 @@ fn primary_update(value: &Value) -> Primary {
             }
             STATE.lock().last_sealed = sealed_write.clone();
             let wrote_at = now_ms();
+            // Only authenticated ciphertext goes in the overflow item. The
+            // decryption key stays in the main item written through stdin.
             let mut args: Vec<&str> = vec!["add-generic-password", "-U", "-a", &user, "-s", &slot_service, "-w", &sealed.sealed];
             if let Some(path) = chosen.keychain_path.as_deref() {
                 args.push(path);
@@ -1003,10 +1010,7 @@ fn primary_update(value: &Value) -> Primary {
     }
     drop(state);
     let slot_ok = slot_run.as_ref().is_none_or(|run| run.exit == Some(0));
-    let run = if use_argv {
-        crate::skills::debug_log_at("WARN", "[keychain] the credentials exceed the security -i stdin limit; using argv");
-        security(&["add-generic-password", "-U", "-a", &user, "-s", &service, "-X", &hex_payload(&plain)], None)
-    } else if slot_ok {
+    let run = if slot_ok {
         security(&["-i"], Some(&script))
     } else {
         slot_run.take().unwrap_or_else(Run::unrun)
@@ -1096,37 +1100,48 @@ pub(crate) fn plaintext_path() -> PathBuf {
     storage_dir().join(".credentials.json")
 }
 
-fn plaintext_read() -> Option<Value> {
-    let text = std::fs::read_to_string(plaintext_path()).ok()?;
-    serde_json::from_str::<Value>(text.trim()).ok().filter(|value| !value.is_null())
+fn plaintext_read_strict() -> StrictRead {
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+        let path = plaintext_path();
+        if !path.is_absolute() { return StrictRead::Failed; }
+        let mut file = match std::fs::OpenOptions::new().read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return StrictRead::Absent,
+            Err(_) => return StrictRead::Failed,
+        };
+        let Ok(meta) = file.metadata() else { return StrictRead::Failed };
+        if !meta.is_file() || meta.nlink() != 1 || meta.mode() & 0o077 != 0 || Some(meta.uid()) != crate::platform::geteuid() {
+            return StrictRead::Failed;
+        }
+        let mut text = String::new();
+        if file.read_to_string(&mut text).is_err() { return StrictRead::Failed; }
+        decode_record(&text)
+    }
+    #[cfg(not(unix))]
+    { StrictRead::Failed }
 }
 
-fn plaintext_read_strict(unreadable_fails: bool) -> StrictRead {
-    match std::fs::read_to_string(plaintext_path()) {
-        Ok(text) => match serde_json::from_str::<Value>(text.trim()) {
-            Ok(value) if !value.is_null() => StrictRead::Present(value),
-            _ if unreadable_fails => StrictRead::Failed,
-            _ => StrictRead::Absent,
-        },
-        Err(error) => {
-            let absent = if unreadable_fails {
-                error.kind() == std::io::ErrorKind::NotFound
-            } else {
-                matches!(crate::platform::errno(&error), Some(libc::ENOENT | libc::EISDIR | libc::ENOTDIR | libc::EACCES | libc::EPERM))
-            };
-            if absent { StrictRead::Absent } else { StrictRead::Failed }
-        }
+fn decode_record(text: &str) -> StrictRead {
+    match serde_json::from_str::<Value>(text) {
+        Ok(value @ Value::Object(_)) => StrictRead::Present(value),
+        _ => StrictRead::Failed,
     }
 }
 
 fn plaintext_write(value: &Value) -> Result<()> {
     let path = plaintext_path();
+    anyhow::ensure!(cfg!(unix) && path.is_absolute(), "Plaintext storage requires an absolute Unix profile path");
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let text = serde_json::to_string(value)?;
-    let temp = path.with_extension("json.tmp");
-    let _ = std::fs::remove_file(&temp);
+    let temp = path.with_extension(format!("json.{}.tmp", uuid::Uuid::new_v4()));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -1134,8 +1149,8 @@ fn plaintext_write(value: &Value) -> Result<()> {
         use crate::platform::OpenOptionsExt;
         options.mode(0o600);
     }
+    let mut file = options.open(&temp)?;
     let written = (|| -> Result<()> {
-        let mut file = options.open(&temp)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1143,13 +1158,14 @@ fn plaintext_write(value: &Value) -> Result<()> {
         }
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temp, &path)?;
         Ok(())
     })();
     if let Err(error) = written {
         let _ = std::fs::remove_file(&temp);
         return Err(error);
     }
-    std::fs::rename(&temp, &path)?;
     Ok(())
 }
 
@@ -1160,17 +1176,11 @@ fn plaintext_remove() -> bool {
     }
 }
 
-fn drop_slack_binding(mut value: Value) -> Value {
-    if let Some(tag) = value.get_mut("slackTag").and_then(Value::as_object_mut) {
-        tag.shift_remove("lastBinding");
-    }
-    value
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Store {
     Keychain,
     CredMan,
+    SecretService,
     Plaintext,
 }
 
@@ -1181,38 +1191,38 @@ fn store() -> Store {
     }
     if cfg!(target_os = "macos") {
         Store::Keychain
-    } else if cfg!(windows) && credman_enabled() {
+    } else if cfg!(windows) {
         Store::CredMan
-    } else {
+    } else if cfg!(unix) && crate::config::launch_env("DARIO_ALLOW_PLAINTEXT_CREDENTIALS").as_deref() == Some("1") {
         Store::Plaintext
+    } else {
+        Store::SecretService
     }
 }
 
 pub(crate) fn backend_name() -> &'static str {
     match store() {
-        Store::Keychain => "keychain-with-plaintext-fallback",
-        Store::CredMan => "windows-credman-with-plaintext-fallback",
+        Store::Keychain => "keychain",
+        Store::CredMan => "windows-credman",
+        Store::SecretService => "secret-service",
         Store::Plaintext => "plaintext",
     }
 }
 
-pub(crate) fn credman_enabled() -> bool {
-    if std::env::var("CLAUDE_CODE_FORCE_WINDOWS_CREDMAN").as_deref() == Ok("1") {
-        return true;
-    }
-    static GATE: LazyLock<bool> = LazyLock::new(|| credman_gate().unwrap_or(false));
-    *GATE
+fn secret_tool(action: &str, input: Option<&str>) -> Run {
+    let service = service_for(CREDENTIALS_ITEM);
+    let mut args: Vec<&str> = vec![action];
+    if action == "store" { args.push("--label=Dario Code credentials"); }
+    args.extend(["application", "dario", "service", service.as_str()]);
+    run_within("/usr/bin/secret-tool", &args, input, SLOW_READ_MS)
 }
 
-fn credman_gate() -> Option<bool> {
-    let text = match std::fs::read_to_string(config_dir_nfc().join(".config.json")) {
-        Ok(text) => text,
-        Err(error) if matches!(crate::platform::errno(&error), Some(libc::ENOENT | libc::ENOTDIR | libc::EISDIR | libc::ELOOP)) => String::new(),
-        Err(_) => return None,
-    };
-    let text = if text.is_empty() { std::fs::read_to_string(crate::config::global_config_path()).ok()? } else { text };
-    let root = serde_json::from_str::<Value>(&text).ok()?;
-    Some(crate::config::saved_feature_flags(&root).and_then(|flags| flags.get("tengu_windows_credman")) == Some(&Value::Bool(true)))
+fn secret_service_record(run: Run) -> StrictRead {
+    match run.exit {
+        Some(0) => decode_record(&run.stdout),
+        Some(1) if run.stderr.is_empty() && run.stdout.is_empty() => StrictRead::Absent,
+        _ => StrictRead::Failed,
+    }
 }
 
 /// A cold read that failed has no answer, not an empty credential set.
@@ -1222,40 +1232,62 @@ pub(crate) fn read_unavailable() -> bool {
     STATE.lock().read_unavailable()
 }
 
-/// The keychain's answer, else the plaintext file's. A keychain read that
-/// failed still falls back to the file, as a missing item does; the failure
-/// stays visible through `read_unavailable` for callers that must tell a
-/// failed read from an absent login.
+// Strict reads bypass this cache. Serialize ordinary lookups to avoid
+// opening multiple desktop unlock dialogs during concurrent startup.
+fn secret_service_read() -> Option<Value> {
+    static LOOKUP: Mutex<()> = parking_lot::const_mutex(());
+    let _lookup = LOOKUP.lock();
+    let generation = {
+        let state = STATE.lock();
+        if !state.cache.expired && now_ms() - state.cache.cached_at < CACHE_TTL_MS {
+            return state.cache.data.clone();
+        }
+        if state.last_read_failure.is_some_and(|at| now_ms() - at < FAILURE_RETRY_MS) {
+            return None;
+        }
+        state.generation
+    };
+    let result = secret_service_record(secret_tool("lookup", None));
+    let mut state = STATE.lock();
+    if state.generation != generation {
+        return None;
+    }
+    let data = match result {
+        StrictRead::Present(value) => Some(value),
+        StrictRead::Absent => None,
+        StrictRead::Failed => {
+            state.last_read_failure = Some(now_ms());
+            state.cache.data = None;
+            return None;
+        }
+    };
+    state.reset(Cache { data: data.clone(), cached_at: now_ms(), expired: false });
+    data
+}
+
+/// A missing or locked item must never reactivate an older login from
+/// a different backend.
 pub(crate) fn read() -> Value {
-    let primary = match store() {
+    match store() {
         Store::Keychain => primary_read(),
         Store::CredMan => credman::read(),
-        Store::Plaintext => return plaintext_read().unwrap_or_else(|| json!({})),
-    };
-    if let Some(value) = primary {
-        return value;
-    }
-    plaintext_read().map(drop_slack_binding).unwrap_or_else(|| json!({}))
+        Store::SecretService => secret_service_read(),
+        Store::Plaintext => match plaintext_read_strict() {
+            StrictRead::Present(value) => Some(value),
+            _ => None,
+        },
+    }.unwrap_or_else(|| json!({}))
 }
 
 pub(crate) fn read_strict(mode: Inaccessible) -> StrictRead {
-    let primary = match store() {
-        Store::Keychain => primary_read_strict(mode, false),
-        Store::CredMan => credman::read_strict(mode == Inaccessible::Failure, false),
-        Store::Plaintext => {
-            return match plaintext_read_strict(false) {
-                StrictRead::Present(value) => StrictRead::Present(value),
-                StrictRead::Absent => StrictRead::Present(json!({})),
-                StrictRead::Failed => StrictRead::Failed,
-            };
-        }
+    let result = match store() {
+        Store::Keychain => primary_read_strict(mode, true),
+        Store::CredMan => credman::read_strict(true, true),
+        Store::Plaintext => plaintext_read_strict(),
+        Store::SecretService => secret_service_record(secret_tool("lookup", None)),
     };
-    match primary {
-        StrictRead::Absent if mode != Inaccessible::Failure => match plaintext_read_strict(false) {
-            StrictRead::Present(value) => StrictRead::Present(drop_slack_binding(value)),
-            StrictRead::Absent => StrictRead::Present(json!({})),
-            StrictRead::Failed => StrictRead::Failed,
-        },
+    match result {
+        StrictRead::Absent if mode != Inaccessible::Failure => StrictRead::Present(json!({})),
         other => other,
     }
 }
@@ -1280,61 +1312,48 @@ pub(crate) enum WriteFailure {
 
 pub(crate) fn update(value: &Value) -> Result<Option<&'static str>, WriteFailure> {
     match store() {
-        Store::Keychain => {}
-        Store::CredMan => return credman_update(value),
+        Store::Keychain => {
+            let result = primary_update(value);
+            if result.transient {
+                return Err(WriteFailure::Transient { keychain_locked: result.locked });
+            }
+            if !result.success {
+                return Err(WriteFailure::Failed(anyhow::anyhow!("Cannot save credentials in macOS Keychain")));
+            }
+        }
+        Store::CredMan => {
+            let result = credman::update(value);
+            if result.may_have_written {
+                return Err(WriteFailure::Transient { keychain_locked: false });
+            }
+            if !result.success {
+                return Err(WriteFailure::Failed(anyhow::anyhow!("Cannot save credentials in Windows Credential Manager")));
+            }
+        }
+        Store::SecretService => {
+            let text = serde_json::to_string(value).map_err(|err| WriteFailure::Failed(err.into()))?;
+            let run = secret_tool("store", Some(&text));
+            drop_cache();
+            if run.exit != Some(0) {
+                return Err(WriteFailure::Failed(anyhow::anyhow!("Cannot save credentials. Install secret-tool and unlock Secret Service.")));
+            }
+        }
         Store::Plaintext => return plaintext_write(value).map(|()| Some(PLAINTEXT_WARNING)).map_err(WriteFailure::Failed),
     }
-    let held = primary_read().is_some();
-    let result = primary_update(value);
-    if result.success {
-        if !held {
-            plaintext_remove();
-        }
-        return Ok(None);
-    }
-    if result.transient {
-        return Err(WriteFailure::Transient { keychain_locked: result.locked });
-    }
-    plaintext_write(value).map_err(WriteFailure::Failed)?;
-    if held && !primary_delete() {
-        return Err(WriteFailure::Transient { keychain_locked: false });
-    }
-    drop_cache();
-    Ok(Some(PLAINTEXT_WARNING))
-}
-
-fn credman_update(value: &Value) -> Result<Option<&'static str>, WriteFailure> {
-    let held = credman::read().is_some();
-    let written = credman::update(value);
-    if written.success {
-        if !held {
-            plaintext_remove();
-        }
-        return Ok(None);
-    }
-    plaintext_write(value).map_err(WriteFailure::Failed)?;
-    if (held || written.may_have_written) && !credman::delete() {
-        return Err(WriteFailure::Transient { keychain_locked: false });
-    }
-    drop_cache();
-    Ok(Some(PLAINTEXT_WARNING))
+    Ok(None)
 }
 
 pub(crate) fn delete() -> bool {
-    let file_held = plaintext_read().is_some();
-    let primary = match store() {
+    match store() {
         Store::Keychain => primary_delete(),
         Store::CredMan => credman::delete(),
-        Store::Plaintext => {
-            let file = plaintext_remove();
-            if cfg!(windows) {
-                credman::delete();
-            }
-            return file;
+        Store::SecretService => {
+            let cleared = secret_tool("clear", None).exit == Some(0);
+            drop_cache();
+            cleared
         }
-    };
-    let file = plaintext_remove();
-    primary || (file_held && file)
+        Store::Plaintext => plaintext_remove(),
+    }
 }
 
 #[derive(Clone)]
@@ -1362,16 +1381,13 @@ impl Proof {
     }
 }
 
-static PROOF_TRIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 pub(crate) fn prove_writes() -> Proof {
-    use std::sync::atomic::Ordering;
     if store() != Store::Keychain {
         return Proof::pass();
     }
     let started = now_ms();
     let slow = |at: i64| now_ms() - at > PROOF_LIMIT_MS;
-    let strict = || primary_read_strict(Inaccessible::FailureIfTransient, false);
+    let strict = || primary_read_strict(Inaccessible::Failure, true);
     match strict() {
         StrictRead::Failed => return Proof::transient(),
         StrictRead::Absent => return Proof::pass(),
@@ -1389,46 +1405,7 @@ pub(crate) fn prove_writes() -> Proof {
     if write.success {
         return Proof::pass();
     }
-    let refused = Proof { success: false, transient: write.transient, exit: write.exit, too_long: write.too_long };
-    if let Some(settled) = refused.clone().settled() {
-        return settled;
-    }
-    if PROOF_TRIED.load(Ordering::Relaxed) {
-        return refused;
-    }
-    let file_before = plaintext_read_strict(true);
-    if slow(started) {
-        return Proof { transient: true, ..refused };
-    }
-    if matches!(file_before, StrictRead::Failed) || plaintext_write(&held).is_err() {
-        return refused;
-    }
-    if slow(started) {
-        return Proof { transient: true, ..refused };
-    }
-    match primary_try_delete() {
-        Deleted::Gone => {
-            drop_cache();
-            return Proof::pass();
-        }
-        Deleted::CutShort => {
-            PROOF_TRIED.store(true, Ordering::Relaxed);
-            return Proof { transient: true, ..refused };
-        }
-        Deleted::Refused => PROOF_TRIED.store(true, Ordering::Relaxed),
-    }
-    if slow(started) {
-        return Proof { transient: true, ..refused };
-    }
-    match file_before {
-        StrictRead::Present(before) => {
-            let _ = plaintext_write(&before);
-        }
-        _ => {
-            plaintext_remove();
-        }
-    }
-    refused
+    Proof { success: false, transient: write.transient, exit: write.exit, too_long: write.too_long }
 }
 
 #[cfg(test)]
@@ -1576,17 +1553,33 @@ mod tests {
         assert!(!read_unavailable());
     }
 
-    /// A keychain that cannot be asked (`security` refused to start, as under
-    /// a sandbox that denies it) still lets the plaintext login sign in;
-    /// without that file the failed read stays distinct from a missing login.
     #[test]
-    fn a_failed_keychain_read_falls_back_to_the_plaintext_file() {
+    fn secret_service_distinguishes_absence_from_failure() {
+        let reply = |exit, out: &str, err: &str| secret_service_record(Run {
+            exit: Some(exit), stdout: out.into(), stderr: err.into(), ..Run::unrun()
+        });
+        assert!(matches!(reply(1, "", ""), StrictRead::Absent));
+        assert!(matches!(reply(1, "", "locked"), StrictRead::Failed));
+        assert!(matches!(reply(0, "invalid", ""), StrictRead::Failed));
+        assert!(matches!(reply(0, "{}", ""), StrictRead::Present(_)));
+        assert!(matches!(secret_service_record(Run::unrun()), StrictRead::Failed));
+    }
+
+    #[test]
+    fn an_oversize_unsealable_login_never_uses_argv() {
+        let _stub = stub_security(|_, _| panic!("Oversize credential reached the security program"));
+        let record = json!({"claudeAiOauth": {"accessToken": "x".repeat(STDIN_LIMIT)}});
+        assert!(primary_update(&record).too_long);
+    }
+
+    #[test]
+    fn failed_keychain_operations_never_use_the_plaintext_file() {
         const CHILD: &str = "CLAUDE_TEST_KEYCHAIN_PLAINTEXT_FALLBACK";
         if std::env::var_os(CHILD).is_none() {
             let dir = std::env::temp_dir().join(format!("keychain-fallback-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&dir).unwrap();
             let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "keychain::tests::a_failed_keychain_read_falls_back_to_the_plaintext_file"])
+                .args(["--exact", "keychain::tests::failed_keychain_operations_never_use_the_plaintext_file"])
                 .env_clear().current_dir(&dir).env("HOME", &dir).env("USERPROFILE", &dir)
                 .env("CLAUDE_CONFIG_DIR", &dir).env(CHILD, "1")
                 .output().unwrap();
@@ -1595,20 +1588,29 @@ mod tests {
                 "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
             return;
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{symlink, PermissionsExt};
+            let path = plaintext_path();
+            plaintext_write(&json!({"token":"synthetic"})).unwrap();
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert!(matches!(plaintext_read_strict(), StrictRead::Present(_)));
+            std::fs::rename(&path, "other").unwrap();
+            symlink("other", &path).unwrap();
+            assert!(matches!(plaintext_read_strict(), StrictRead::Failed));
+            std::fs::remove_file(&path).unwrap();
+        }
         let _stub = stub_security(|_, _| Run::unrun());
         assert_eq!(read(), json!({}));
         assert!(read_unavailable() && login_read_unavailable());
         std::fs::write(plaintext_path(), r#"{"claudeAiOauth":{"accessToken":"plain"},"slackTag":{"team":"t","lastBinding":"b"}}"#).unwrap();
         drop_cache();
-        let served = read();
-        assert_eq!(served["claudeAiOauth"]["accessToken"], "plain");
-        assert_eq!(served["slackTag"], json!({"team": "t"}));
-        // Strict readers still see the failed read, not an absent item.
-        assert!(read_unavailable());
-        std::fs::write(plaintext_path(), "{not json").unwrap();
-        drop_cache();
         assert_eq!(read(), json!({}));
         assert!(read_unavailable());
+        let before = std::fs::read(plaintext_path()).unwrap();
+        assert!(update(&json!({"token":"synthetic"})).is_err());
+        assert_eq!(std::fs::read(plaintext_path()).unwrap(), before);
+        assert!(service_for(CREDENTIALS_ITEM).starts_with("Dario Code"));
     }
 
     #[test]
