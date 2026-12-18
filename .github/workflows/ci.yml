@@ -43,6 +43,16 @@ jobs:
         with:
           persist-credentials: false
 
+      # A runner's default TEMP may use an 8.3 alias such as RUNNER~1.
+      # Keep ordinary fixtures distinct from tests of suspicious short paths.
+      - name: Set up Windows test paths
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d "$(cygpath -u "$RUNNER_TEMP")/dario.XXXXXXXX")"
+          printf 'TEMP=%s\nTMP=%s\n' "$(cygpath -aw "$dir")" "$(cygpath -aw "$dir")" >> "$GITHUB_ENV"
+
       - name: Check local installation and upgrades
         shell: bash
         run: bash scripts/test-install.sh

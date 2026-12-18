@@ -587,8 +587,11 @@ mod tests {
             .output().unwrap();
         let output = String::from_utf8_lossy(&result.stdout);
         assert!(result.status.success(), "{result:?}");
-        assert!(output.lines().any(|line| line == "first"), "{output}");
-        assert!(output.lines().any(|line| line == "second"), "{output}");
+        // Interactive cmd may prefix the first line of each response with
+        // the working directory prompt, even with command echo disabled.
+        let replies: Vec<_> = output.lines().map(|line| line.rsplit('>').next().unwrap()).collect();
+        assert!(replies.contains(&"first"), "{output}");
+        assert!(replies.contains(&"second"), "{output}");
     }
 
     #[test]

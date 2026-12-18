@@ -761,7 +761,8 @@ mod tests {
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let refused_port = closed.local_addr().unwrap().port();
         drop(closed);
-        let refused = Conn::connect(&parse_url(&format!("postgres://u@127.0.0.1:{refused_port}/gw?sslmode=disable"), None, None, 1.0, 1).unwrap()).await.err().unwrap();
+        // Windows can take several seconds to report a refused connection.
+        let refused = Conn::connect(&parse_url(&format!("postgres://u@127.0.0.1:{refused_port}/gw?sslmode=disable"), None, None, 10.0, 1).unwrap()).await.err().unwrap();
         assert_eq!((refused.message.as_str(), refused.code.as_deref()), ("Failed to connect", Some("ERR_POSTGRES_CONNECTION_REFUSED")));
         let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let silent_port = silent.local_addr().unwrap().port();

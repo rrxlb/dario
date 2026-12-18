@@ -60,7 +60,12 @@ mod tests {
 
     #[test]
     fn the_helper_sees_its_variables_and_its_output_must_be_an_object_of_strings() {
-        let ok = run(r#"printf '{"X-Url":"%s","X-Name":"%s"}' "$CLAUDE_CODE_MARKETPLACE_URL" "$CLAUDE_CODE_MARKETPLACE_NAME""#, false, &[
+        let command = if cfg!(windows) {
+            r#"echo {"X-Url":"%CLAUDE_CODE_MARKETPLACE_URL%","X-Name":"%CLAUDE_CODE_MARKETPLACE_NAME%"}"#
+        } else {
+            r#"printf '{"X-Url":"%s","X-Name":"%s"}' "$CLAUDE_CODE_MARKETPLACE_URL" "$CLAUDE_CODE_MARKETPLACE_NAME""#
+        };
+        let ok = run(command, false, &[
             ("CLAUDE_CODE_MARKETPLACE_URL", "https://example.invalid/m.json"),
             ("CLAUDE_CODE_MARKETPLACE_NAME", "acme"),
         ])
@@ -68,9 +73,9 @@ mod tests {
         assert_eq!(ok.get("X-Url").map(String::as_str), Some("https://example.invalid/m.json"));
         assert_eq!(ok.get("X-Name").map(String::as_str), Some("acme"));
         assert_eq!(run("exit 3", false, &[]), Err("exec_failed"));
-        assert_eq!(run("true", false, &[]), Err("exec_failed"));
+        assert_eq!(run("exit 0", false, &[]), Err("exec_failed"));
         assert_eq!(run("echo not-json", false, &[]), Err("parse_failed"));
-        assert_eq!(run("echo '[1]'", false, &[]), Err("non_object"));
-        assert_eq!(run(r#"echo '{"a":1}'"#, false, &[]), Err("non_string_value"));
+        assert_eq!(run("echo [1]", false, &[]), Err("non_object"));
+        assert_eq!(run(if cfg!(windows) { r#"echo {"a":1}"# } else { r#"echo '{"a":1}'"# }, false, &[]), Err("non_string_value"));
     }
 }

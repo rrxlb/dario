@@ -253,7 +253,11 @@ mod tests {
             "name": "tool",
             "strict": strict,
             "source": {"source": "archive", "url": "https://example.invalid/tool.zip"},
-            "headersHelper": "printf '{\"X-Plugin\":\"%s\",\"X-Archive\":\"%s\"}' \"$CLAUDE_CODE_PLUGIN_NAME\" \"$CLAUDE_CODE_PLUGIN_ARCHIVE_URL\"",
+            "headersHelper": if cfg!(windows) {
+                r#"echo {"X-Plugin":"%CLAUDE_CODE_PLUGIN_NAME%","X-Archive":"%CLAUDE_CODE_PLUGIN_ARCHIVE_URL%"}"#
+            } else {
+                "printf '{\"X-Plugin\":\"%s\",\"X-Archive\":\"%s\"}' \"$CLAUDE_CODE_PLUGIN_NAME\" \"$CLAUDE_CODE_PLUGIN_ARCHIVE_URL\""
+            },
         })
     }
 

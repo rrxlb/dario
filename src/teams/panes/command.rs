@@ -519,7 +519,7 @@ mod tests {
             "--disallowed-tools 'Bash(rm:*)'",
             "--disallowed-tools WebFetch",
             "--effort high",
-            "--plugin-dir /work/plugins",
+            if cfg!(windows) { r"--plugin-dir '/work\plugins'" } else { "--plugin-dir /work/plugins" },
             "--mcp-config '{\"mcpServers\":{}}'",
             "--strict-mcp-config",
         ]);

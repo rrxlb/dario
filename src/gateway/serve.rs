@@ -1953,7 +1953,7 @@ mod tests {
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = closed.local_addr().unwrap().port();
         drop(closed);
-        let yaml = format!("listen:\n  host: 127.0.0.1\n  port: 0\nupstreams:\n  - provider: anthropic\n    auth: {{api_key: sk-test}}\nsession:\n  jwt_secret: \"{SECRET}\"\nstore:\n  postgres_url: postgres://127.0.0.1:{port}/gw?sslmode=disable\n  connect_timeout_seconds: 1\noidc:\n  issuer: https://idp.example.com\n  client_id: gw\n  client_secret: s3cret\n");
+        let yaml = format!("listen:\n  host: 127.0.0.1\n  port: 0\nupstreams:\n  - provider: anthropic\n    auth: {{api_key: sk-test}}\nsession:\n  jwt_secret: \"{SECRET}\"\nstore:\n  postgres_url: postgres://127.0.0.1:{port}/gw?sslmode=disable\n  connect_timeout_seconds: 10\noidc:\n  issuer: https://idp.example.com\n  client_id: gw\n  client_secret: s3cret\n");
         let dir = std::env::temp_dir().join(format!("gateway-pg-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("gateway.yaml");
@@ -1965,6 +1965,6 @@ mod tests {
         assert_eq!(error, format!("could not connect to Postgres: Failed to connect. Check store.postgres_url in {path}"));
         assert!(logged("warn could not connect to Postgres at boot, attempt 1 of 3: Failed to connect. Trying again in 2s"));
         assert!(logged("warn could not connect to Postgres at boot, attempt 2 of 3: Failed to connect. Trying again in 2s"));
-        assert!(logged("error could not connect to Postgres at boot: Failed to connect. Check store.postgres_url. If the database needs longer to become reachable, raise store.connect_timeout_seconds (now 1s)"));
+        assert!(logged("error could not connect to Postgres at boot: Failed to connect. Check store.postgres_url. If the database needs longer to become reachable, raise store.connect_timeout_seconds (now 10s)"));
     }
 }

@@ -1,3 +1,7 @@
+# Embedded prompts, scripts and fixtures are byte-sensitive on every host.
+assets/** text=auto eol=lf
+src/** text=auto eol=lf
+scripts/release/npm/main/bin/claude.exe text eol=lf
 install.sh text eol=lf
 scripts/test-security.sh text eol=lf
 scripts/test-install.sh text eol=lf

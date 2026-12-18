@@ -3265,9 +3265,15 @@ mod tests {
         let run = base.join("a/b/run");
         crate::platform::symlink(base.join("target"), &run).unwrap();
         assert_eq!(super::helper_run_places(&run), with_volume(vec![run.clone(), base.join("target")]));
+        #[cfg(windows)]
+        std::fs::remove_dir(&run).unwrap();
+        #[cfg(unix)]
         std::fs::remove_file(&run).unwrap();
         crate::platform::symlink(std::env::temp_dir(), &run).unwrap();
         assert_eq!(super::helper_run_places(&run), with_volume(vec![run.clone()]));
+        #[cfg(windows)]
+        std::fs::remove_dir(&run).unwrap();
+        #[cfg(unix)]
         std::fs::remove_file(&run).unwrap();
         std::fs::create_dir(&run).unwrap();
         assert_eq!(super::helper_run_places(&run), with_volume(vec![run.clone()]));

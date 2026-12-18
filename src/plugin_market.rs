@@ -8031,6 +8031,9 @@ mod dependency_graph_tests {
             std::fs::create_dir_all(&dir).unwrap();
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", test]).env(variable, scenario)
+                // Isolate fixture repositories from host Git templates. Tests
+                // for template rewrites set their own directory in the child.
+                .env("GIT_TEMPLATE_DIR", "")
                 .env("CLAUDE_CONFIG_DIR", dir.join("config")).env("HOME", &dir)
                 .current_dir(&dir).status().unwrap();
             assert!(status.success(), "scenario {scenario}");

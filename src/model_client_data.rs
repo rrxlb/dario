@@ -141,9 +141,8 @@ mod tests {
         if std::env::var_os("MODEL_CLIENT_DATA_CHILD").is_none() {
             let dir = std::env::temp_dir().join(format!("model-client-data-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(dir.join("config")).unwrap();
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
+            let status = crate::api::isolated_network_test()
                 .args(["--exact", "model_client_data::tests::the_first_subagent_on_a_model_waits_for_that_models_client_data"])
-                .env_clear()
                 .env("PATH", &dir)
                 .env("HOME", &dir)
                 .env("CLAUDE_CONFIG_DIR", dir.join("config"))
@@ -196,9 +195,8 @@ mod tests {
         if std::env::var_os("MODEL_CLIENT_DATA_CHILD").is_none() {
             let dir = std::env::temp_dir().join(format!("model-client-data-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(dir.join("config")).unwrap();
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
+            let status = crate::api::isolated_network_test()
                 .args(["--exact", "model_client_data::tests::a_print_prompt_waits_for_the_session_fetch_only_where_wte_would"])
-                .env_clear()
                 .env("PATH", &dir)
                 .env("HOME", &dir)
                 .env("CLAUDE_CONFIG_DIR", dir.join("config"))

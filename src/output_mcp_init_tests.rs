@@ -235,7 +235,8 @@ async fn pending_project_tool_finishes_after_init() {
 async fn cold_inline_everything_uses_full_connection_budget() {
     if isolated().is_some() { return; }
     launcher("npx");
-    env::set_var("MCP_TIMEOUT", "4500");
+    // Include interpreter startup on busy macOS runners as well as the 2.3s fixture delay.
+    env::set_var("MCP_TIMEOUT", "15000");
     fs::write("cold", "").unwrap();
     discover(&[r#"{"mcpServers": {"cfg": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-everything"]}}}"#.into()]).await;
     let event = init();

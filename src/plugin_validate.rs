@@ -6680,7 +6680,7 @@ mod components_tests {
         fixture.write("plugins/alpha/README.md", "# alpha\n");
         let checked = check(fixture.root.clone(), None);
         assert_eq!(checked.advice.len(), 1);
-        assert_eq!(checked.advice[0].file, fixture.root.join("plugins/alpha/README.md").display().to_string());
+        assert_eq!(checked.advice[0].file, fixture.root.join("plugins").join("alpha").join("README.md").display().to_string());
         assert!(checked.advice[0].message.ends_with("In it, replace <owner>/<repo> with the repository that holds the marketplace."));
         let file = check(fixture.root.join(".claude-plugin/marketplace.json"), None);
         assert!(file.advice.is_empty());

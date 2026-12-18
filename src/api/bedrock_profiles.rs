@@ -214,9 +214,9 @@ mod tests {
         if std::env::var_os(CHILD).is_none() {
             let home = std::env::temp_dir().join(format!("bedrock-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir(&home).unwrap();
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
+            let output = crate::api::isolated_network_test()
                 .args(["--exact", "api::bedrock_profiles::tests::bedrock_resolves_credentials_before_discovery_and_never_lists_anonymously_on_failure"])
-                .env_clear().current_dir(&home)
+                .current_dir(&home)
                 .env("HOME", &home).env("USERPROFILE", &home).env("CLAUDE_CONFIG_DIR", &home)
                 .env("AWS_SHARED_CREDENTIALS_FILE", home.join("credentials")).env("AWS_CONFIG_FILE", home.join("config"))
                 .env("AWS_REGION", "us-east-1").env("CLAUDE_CODE_USE_BEDROCK", "1")

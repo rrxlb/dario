@@ -10037,7 +10037,7 @@ for line in sys.stdin.buffer:
             });
             Self {
                 config: ServerConfig {
-                    command: Some("python3".into()),
+                    command: Some(if cfg!(windows) { "python" } else { "python3" }.into()),
                     args: vec!["-I".into(), "-u".into(), "-c".into(), BRIDGE.into(), port.to_string()],
                     ..ServerConfig::default()
                 },
@@ -12565,13 +12565,24 @@ for line in sys.stdin.buffer:
         }
     }
 
+    fn environment_probe() -> Command {
+        #[cfg(windows)]
+        {
+            let mut cmd = Command::new(std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32").join("cmd.exe"));
+            cmd.args(["/d", "/c", "set"]);
+            cmd
+        }
+        #[cfg(unix)]
+        Command::new("/usr/bin/env")
+    }
+
     #[tokio::test]
     async fn mcp_allowlist_env_filters_ambient_vars_and_keeps_server_env() {
-        let mut cmd = Command::new("/usr/bin/env");
+        let mut cmd = environment_probe();
         let mut server_env = BTreeMap::new();
         server_env.insert("SERVER_EXPLICIT".to_string(), "kept".to_string());
         apply_mcp_env(&mut cmd, Some("PATH,ALLOWED_NONEXISTENT"), &server_env);
-        let out = cmd.output().await.expect("run /usr/bin/env");
+        let out = cmd.output().await.expect("inspect child environment");
         assert!(out.status.success());
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(text.lines().any(|l| l == "SERVER_EXPLICIT=kept"));
@@ -12580,30 +12591,30 @@ for line in sys.stdin.buffer:
 
     #[tokio::test]
     async fn an_empty_bedrock_bearer_is_dropped_from_the_server_env() {
-        let mut cmd = Command::new("/usr/bin/env");
+        let mut cmd = environment_probe();
         let mut server_env = BTreeMap::new();
         server_env.insert("AWS_BEARER_TOKEN_BEDROCK".to_string(), String::new());
         server_env.insert("AWS_REGION".to_string(), "us-east-1".to_string());
         apply_mcp_env(&mut cmd, None, &server_env);
-        let text = String::from_utf8_lossy(&cmd.output().await.expect("run /usr/bin/env").stdout).into_owned();
+        let text = String::from_utf8_lossy(&cmd.output().await.expect("inspect child environment").stdout).into_owned();
         assert!(!text.lines().any(|l| l.starts_with("AWS_BEARER_TOKEN_BEDROCK=")));
         assert!(text.lines().any(|l| l == "AWS_REGION=us-east-1"));
 
-        let mut cmd = Command::new("/usr/bin/env");
+        let mut cmd = environment_probe();
         server_env.insert("AWS_BEARER_TOKEN_BEDROCK".to_string(), "tok".to_string());
         apply_mcp_env(&mut cmd, None, &server_env);
-        let text = String::from_utf8_lossy(&cmd.output().await.expect("run /usr/bin/env").stdout).into_owned();
+        let text = String::from_utf8_lossy(&cmd.output().await.expect("inspect child environment").stdout).into_owned();
         assert!(text.lines().any(|l| l == "AWS_BEARER_TOKEN_BEDROCK=tok"));
     }
 
     #[tokio::test]
     async fn a_lent_marker_never_reaches_a_local_server() {
-        let mut cmd = Command::new("/usr/bin/env");
+        let mut cmd = environment_probe();
         let mut server_env = BTreeMap::new();
         server_env.insert("Claude_Mcp_Lent_To".to_string(), "cloud_session".to_string());
         server_env.insert("CLAUDE_PLUGIN_FEATURE_FLAGS".to_string(), "own".to_string());
         apply_mcp_env(&mut cmd, None, &server_env);
-        let text = String::from_utf8_lossy(&cmd.output().await.expect("run /usr/bin/env").stdout).into_owned();
+        let text = String::from_utf8_lossy(&cmd.output().await.expect("inspect child environment").stdout).into_owned();
         assert!(!text.lines().any(|l| l.to_ascii_uppercase().starts_with("CLAUDE_MCP_LENT_TO=")));
         assert!(text.lines().any(|l| l == "CLAUDE_PLUGIN_FEATURE_FLAGS=own"));
     }
@@ -13107,11 +13118,13 @@ mod stdio_stderr_tests {
             "threading.Thread(target=reader).start()\n",
             "for line in iter(lines.get, None):\n",
             "    req = json.loads(line)\n",
-            "    output = subprocess.check_output([sys.executable, '-I', '-c', 'print(42)'])\n",
+            // The tool owns stdin. On Windows inheriting the pipe while
+            // the reader holds it blocks CreateProcess until EOF.
+            "    output = subprocess.check_output([sys.executable, '-I', '-c', 'print(42)'], stdin=subprocess.DEVNULL)\n",
             "    print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':{'content':[{'type':'text','text':output.decode().strip()}]}}))\n",
         );
         let config = ServerConfig {
-            command: Some("python3".into()),
+            command: Some(if cfg!(windows) { "python" } else { "python3" }.into()),
             args: vec!["-I".into(), "-u".into(), "-c".into(), script.into()],
             ..ServerConfig::default()
         };
@@ -13130,7 +13143,7 @@ mod stdio_stderr_tests {
     async fn a_server_flooding_stderr_still_answers_and_its_stderr_is_kept_for_the_report() {
         let script = concat!(
             "import json, sys\n",
-            "sys.stderr.write('starting up' + chr(10))\n",
+            "sys.stderr.buffer.write(b'starting up\\n')\n",
             "sys.stderr.write('x' * 1048576)\n",
             "sys.stderr.flush()\n",
             "sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'method': 'notifications/progress', 'params': {'progressToken': 't', 'progress': 1}}) + chr(10))\n",
@@ -13138,7 +13151,7 @@ mod stdio_stderr_tests {
             "for line in sys.stdin.buffer: pass\n",
         );
         let config = ServerConfig {
-            command: Some("python3".into()),
+            command: Some(if cfg!(windows) { "python" } else { "python3" }.into()),
             args: vec!["-I".into(), "-u".into(), "-c".into(), script.into()],
             ..ServerConfig::default()
         };
@@ -13177,7 +13190,7 @@ mod elicitation_completion_tests {
             "for line in sys.stdin.buffer: pass\n",
         );
         ServerConfig {
-            command: Some("python3".into()),
+            command: Some(if cfg!(windows) { "python" } else { "python3" }.into()),
             args: vec!["-I".into(), "-u".into(), "-c".into(), script.into()],
             ..ServerConfig::default()
         }

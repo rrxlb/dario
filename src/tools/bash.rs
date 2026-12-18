@@ -5171,7 +5171,7 @@ mod capture_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.output");
         let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&path).unwrap();
-        file.set_len(MAX_TASK_OUTPUT_BYTES - 4).unwrap();
+        std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(MAX_TASK_OUTPUT_BYTES - 4).unwrap();
         append_task_output(&mut file, b"abc");
         append_task_output(&mut file, b"defgh");
         append_task_output(&mut file, b"more");
@@ -5288,7 +5288,7 @@ mod shell_pick_tests {
     fn pick(override_shell: Option<&str>, user_shell: Option<&str>, on_path: &[&str], present: &[&str]) -> Option<String> {
         let which = |name: &str| on_path.iter().find(|path| path.ends_with(&format!("/{name}"))).map(PathBuf::from);
         let usable = |path: &Path| present.iter().chain(on_path).any(|held| Path::new(held) == path);
-        pick_shell(override_shell.map(Path::new), user_shell.map(Path::new), which, usable).map(|path| path.display().to_string())
+        pick_shell(override_shell.map(Path::new), user_shell.map(Path::new), which, usable).map(|path| path.to_string_lossy().replace('\\', "/"))
     }
 
     #[test]
@@ -5360,7 +5360,7 @@ mod printed_files_tests {
         std::fs::write(&file, "hello\n").unwrap();
         let rt = Runtime::for_test_session(&dir);
         let path = rt.resolve_path(&file.to_string_lossy());
-        let command = format!("cat {}", file.display());
+        let command = format!("cat '{}'", file.to_string_lossy().replace('\\', "/"));
         record_printed_files(&rt, &command, Some(0), Some("hello"));
         assert_eq!(crate::nested_memory::snapshot(&rt), vec![path.clone()]);
         crate::nested_memory::restore(&rt, Vec::new());

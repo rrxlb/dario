@@ -150,7 +150,8 @@ async fn a_teammate_spawns_reports_idle_and_is_woken_by_a_routed_message() {
     let opening = request_with(&requests, "Look around the repo.");
     assert!(opening.contains("<teammate-message teammate_id=\\\"team-lead\\\""));
     assert!(opening.contains("# Team Coordination\\n\\nYou are a teammate in this session's agent team.\\n\\n**Your Identity:**\\n- Name: researcher"), "{opening}");
-    assert!(opening.contains(&format!("- Team config: {}/teams/{team}/config.json", crate::config::config_dir().display())), "{opening}");
+    let expected = serde_json::to_string(&format!("- Team config: {}/teams/{team}/config.json", crate::config::config_dir().display())).unwrap();
+    assert!(opening.contains(&expected[1..expected.len() - 1]), "{opening}");
     assert!(opening.contains("# Agent Teammate Communication"), "{opening}");
 
     eventually("the teammate's idle notice", || {
