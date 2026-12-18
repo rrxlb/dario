@@ -10618,7 +10618,7 @@ mod tests {
             format!(
                 "Claude requested permissions to write to {}, but you haven't granted it yet. {} resolves through a symlink to {}, which is outside the allowed working directories.",
                 outside.join("out.txt").display(),
-                project.join("link/out.txt").display(),
+                project.join("link").join("out.txt").display(),
                 outside.join("out.txt").display()
             )
         );
@@ -10964,7 +10964,7 @@ mod tests {
         };
         let asked = "Claude requested permissions to use Bash, but you haven't granted it yet.";
         let redirect = format!("Output redirection to '{}' needs approval.", cwd.join("shell").display());
-        let sensitive = format!("Claude requested permissions to edit {} which is a sensitive file.", cwd.join(".git/config").display());
+        let sensitive = format!("Claude requested permissions to edit {} which is a sensitive file.", cwd.join(".git").join("config").display());
         let parts = |list: &str| format!("This Bash command contains multiple operations. The following parts require approval: {list}");
         for mode in [Mode::Default, Mode::Plan, Mode::BypassPermissions, Mode::Auto, Mode::AcceptEdits] {
             let edits = mode == Mode::AcceptEdits;
@@ -11027,7 +11027,11 @@ mod tests {
         }
         for command in ["cp src.txt .claude/agent-memory/demo/n.md", "echo x > sub/../.git/config"] {
             let Verdict::Deny(denial) = judge(Mode::AcceptEdits, command) else { panic!("{command}") };
-            assert!(denial.message.ends_with("which is a sensitive file."), "{command}: {}", denial.message);
+            if cfg!(windows) && command.contains("/../") {
+                assert!(denial.message.starts_with("Path contains '..' traversal"), "{command}: {}", denial.message);
+            } else {
+                assert!(denial.message.ends_with("which is a sensitive file."), "{command}: {}", denial.message);
+            }
         }
         assert!(matches!(judge(Mode::BypassPermissions, "echo x > sub/../dd.txt"), Verdict::Allow(_)));
         let _ = std::fs::remove_dir_all(&cwd);

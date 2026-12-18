@@ -158,7 +158,7 @@ fn lists_for(paths: Paths, eval_confined: bool) -> Lists {
     let o = &paths.home;
     let s = &paths.original_cwd;
     let mut deny_write: Vec<String> = [
-        ".bash_profile", ".bashrc", ".bash_aliases", ".bash_login", ".bash_logout", ".profile", ".zshrc", ".zprofile", ".zshenv", ".zlogin", ".zlogout", ".claude", ".claude.json",
+        ".bash_profile", ".bashrc", ".bash_aliases", ".bash_login", ".bash_logout", ".profile", ".zshrc", ".zprofile", ".zshenv", ".zlogin", ".zlogout", ".dario", ".claude", ".claude.json",
     ]
     .iter()
     .map(|name| format!("{o}/{name}"))
@@ -502,7 +502,10 @@ mod tests {
         std::fs::create_dir_all(root.join("work")).unwrap();
         let paths = Paths { workspace: None, action_path: None, path_dirs: Vec::new(), runner_file_commands_dir: None, ..runner_paths(&root) };
         let plain = root.join("bwrap");
+        #[cfg(unix)]
         std::fs::write(&plain, "").unwrap();
+        #[cfg(windows)]
+        std::fs::create_dir(&plain).unwrap();
         let plain = plain.display().to_string();
         let refused = start_with(&paths, Some(&plain)).unwrap_err();
         assert_eq!(refused, format!("sandbox.bwrapPath is set to {plain} but it is not an executable file. Fix the path in managed settings, or set CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=0 to disable (loses subprocess isolation)."));
@@ -530,7 +533,7 @@ mod tests {
         assert!(!root.join("home/.bash_profile").exists());
         assert!(!root.join("home/.bash_login").exists());
         assert_eq!(std::fs::read_to_string(root.join("home/.profile")).unwrap(), "export LOGIN=1\n");
-        assert!(lists_for(paths.clone(), false).deny_write.contains(&format!("{}/home/.bash_profile", root.display())));
+        assert!(lists_for(paths.clone(), false).deny_write.contains(&format!("{}/.bash_profile", root.join("home").display())));
         assert_eq!(std::fs::read_to_string(root.join("home/.bashrc")).unwrap(), "keep me\n", "an existing file is only opened");
         for file in ["home/.gitconfig", "home/.netrc", "work/package.json", "work/.env.production.local", "work/.git/config.worktree"] {
             assert!(root.join(file).is_file(), "{file}");

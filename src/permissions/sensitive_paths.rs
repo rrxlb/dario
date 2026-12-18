@@ -3,8 +3,8 @@ use super::{abs_display, canonical_path, edit_target, edits, lexical_absolute, n
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-const PROTECTED_DIRS: [&str; 10] =
-    [".git", ".vscode", ".idea", ".claude", ".husky", ".cargo", ".devcontainer", ".yarn", ".mvn", ".claude-science"];
+const PROTECTED_DIRS: [&str; 11] =
+    [".git", ".vscode", ".idea", ".claude", ".dario", ".husky", ".cargo", ".devcontainer", ".yarn", ".mvn", ".claude-science"];
 
 const PROTECTED_RUNS: [&[&str]; 4] =
     [&[".config", "git"], &[".docker", "config.json"], &[".docker", "contexts"], &[".docker", "cli-plugins"]];
@@ -18,12 +18,12 @@ const PROTECTED_FILES: [&str; 39] = [
     "maven-wrapper.properties", ".devcontainer.json", "pyrightconfig.json",
 ];
 
-const PROTECTED_WORKTREE_SEGMENTS: [&str; 11] =
-    [".vscode", ".idea", ".claude", ".husky", ".cargo", ".devcontainer", ".yarn", ".mvn", ".claude-science", ".docker", ".config"];
+const PROTECTED_WORKTREE_SEGMENTS: [&str; 12] =
+    [".vscode", ".idea", ".claude", ".dario", ".husky", ".cargo", ".devcontainer", ".yarn", ".mvn", ".claude-science", ".docker", ".config"];
 
-const MEMORY_SCREENED: [&str; 20] = [
+const MEMORY_SCREENED: [&str; 21] = [
     ".git", "hooks", ".husky", ".githooks", "node_modules", ".vscode", ".idea", "head", "config", "objects", "refs",
-    ".claude", "skills", "commands", "agents", ".cargo", ".devcontainer", ".yarn", ".mvn", ".claude-science",
+    ".claude", ".dario", "skills", "commands", "agents", ".cargo", ".devcontainer", ".yarn", ".mvn", ".claude-science",
 ];
 
 pub(super) fn fold(segment: &str) -> String {
@@ -77,7 +77,8 @@ fn claude_floor(parts: &[&str], working: &[PathBuf]) -> usize {
         let mut reach = shared;
         for at in 0..shared {
             let next = dir_parts.get(at + 1).map(|segment| fold(segment)).unwrap_or_default();
-            if fold(dir_parts[at]) == ".claude" && next != "worktrees" {
+            let part = fold(dir_parts[at]);
+            if part == ".dario" || (part == ".claude" && next != "worktrees") {
                 reach = at;
                 break;
             }
@@ -382,7 +383,7 @@ mod tests {
     fn protected_folders_files_and_runs_are_sensitive_anywhere_in_the_path() {
         for path in [
             "/w/.zshrc", "/w/src/.bashrc", "/w/.vscode/settings.json", "/w/.git/hooks/pre-commit", "/w/x/.idea/a.xml",
-            "/w/.claude-science/x", "/w/.claude/rules/x.md", "/w/.npmrc", "/w/.pnp.js", "/w/.pnp.data.json",
+            "/w/.dario/x", "/w/.claude-science/x", "/w/.claude/rules/x.md", "/w/.npmrc", "/w/.pnp.js", "/w/.pnp.data.json",
             "/w/.docker/config.json", "/w/.docker/contexts/a", "/w/.docker/cli-plugins/a", "/w/a/.config/git/config",
             "/w/.ZSHRC", "/w/.Claude/x", "/w/pyrightconfig.json", "/w/.mvn/wrapper",
         ] {
@@ -453,7 +454,7 @@ mod tests {
 
     #[test]
     fn worktree_names_may_not_carry_a_protected_folder() {
-        for name in ["a/.claude-science", "x/.docker", "y/.config", "z/.mvn", ".vscode", "p/.IDEA", "q/.claude", ".docker.", "v/.claude-science."] {
+        for name in ["a/.claude-science", "x/.docker", "y/.config", "z/.mvn", ".vscode", "p/.IDEA", "q/.claude", "q/.dario", ".docker.", "v/.claude-science."] {
             assert!(protected_worktree_segment(name).is_some(), "{name}");
         }
         for name in ["ok-name", ".configs", "docker", "a/.gitx", "claude-science"] {

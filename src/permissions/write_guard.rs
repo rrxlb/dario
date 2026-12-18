@@ -102,7 +102,9 @@ pub(crate) fn trusted_spelling(path: &str) -> String {
 pub(super) fn landing(cwd: &Path, raw: &str, working: &[PathBuf], origins: &[PathBuf]) -> Option<Landing> {
     let written = super::normalize(Path::new(&lexical_absolute(cwd, raw))).display().to_string();
     let landed = existing_prefix(&written);
-    if fold(&trusted_spelling(&written)) == fold(&trusted_spelling(&landed)) {
+    // fold() is for a single component. On a full Windows path it would
+    // interpret the drive colon as an alternate stream and discard the path.
+    if crate::platform::path_cmp::same_path(&trusted_spelling(&written), &trusted_spelling(&landed)) {
         return None;
     }
     let inside = |path: &str| working.iter().any(|root| Path::new(path).starts_with(root));
@@ -133,12 +135,13 @@ pub(super) fn suspicious(path: &str) -> bool {
 
 fn settings_file(path: &str) -> bool {
     let folded = crate::platform::path_cmp::comparable_slashed(path);
-    if folded.ends_with("/.claude/settings.json") || folded.ends_with("/.claude/settings.local.json") {
+    if ["/.claude/settings.json", "/.claude/settings.local.json", "/.dario/settings.json", "/.dario/settings.local.json"]
+        .iter().any(|suffix| folded.ends_with(suffix)) {
         return true;
     }
     let config = crate::config::config_dir();
-    let home = dirs::home_dir().map(|home| home.join(".claude"));
-    [Some(config), home]
+    let home = dirs::home_dir();
+    [Some(config), home.as_ref().map(|p| p.join(".dario")), home.map(|p| p.join(".claude"))]
         .into_iter()
         .flatten()
         .flat_map(|dir| [dir.join("settings.json"), dir.join("cowork_settings.json")])
@@ -150,7 +153,7 @@ fn remote_settings_copy(path: &str) -> bool {
     let ww = |text: &str| text.split(|c: char| c == '/' || (cfg!(windows) && c == '\\')).map(fold).collect::<Vec<_>>().join("/");
     let target = ww(&super::normalize(Path::new(path)).display().to_string());
     let mut dirs = vec![crate::config::config_dir()];
-    dirs.extend(dirs::home_dir().map(|home| home.join(".claude")));
+    dirs.extend(dirs::home_dir().into_iter().flat_map(|home| [home.join(".dario"), home.join(".claude")]));
     let names = |dir: &Path| -> Vec<PathBuf> {
         let body = dir.join("remote-settings.json");
         let shown = body.display().to_string();
@@ -218,7 +221,7 @@ fn guard_of(spellings: &[String], working: &[PathBuf], origins: &[PathBuf]) -> O
 fn claude_folder(path: &str) -> bool {
     let separator = |c: char| c == '/' || (cfg!(windows) && c == '\\');
     let tail = path.trim_end_matches(separator);
-    fold(tail.rsplit(separator).next().unwrap_or_default()) == ".claude"
+    matches!(fold(tail.rsplit(separator).next().unwrap_or_default()).as_str(), ".claude" | ".dario")
 }
 
 struct GuardedPart {
@@ -374,6 +377,9 @@ mod tests {
     fn claude_folder_and_settings_are_guarded_but_worktrees_are_not() {
         let cwd = PathBuf::from("/w");
         let working = [cwd.clone()];
+        assert_eq!(write_guard(&cwd, ".dario", &working, &working), Some(Guard::SettingsFile(None)));
+        assert_eq!(write_guard(&cwd, ".dario/settings.json", &working, &working), Some(Guard::SettingsFile(None)));
+        assert_eq!(write_guard(&cwd, ".dario/x/notes.txt", &working, &working), Some(Guard::Sensitive(None)));
         assert_eq!(write_guard(&cwd, ".claude", &working, &working), Some(Guard::SettingsFile(None)));
         assert_eq!(write_guard(&cwd, ".claude/", &working, &working), Some(Guard::SettingsFile(None)));
         assert_eq!(write_guard(&cwd, ".claude/x/notes.txt", &working, &working), Some(Guard::Sensitive(None)));

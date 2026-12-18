@@ -151,9 +151,11 @@ fn credential_store_names() -> impl Iterator<Item = PathBuf> {
     let standard = home.join(".claude");
     let storage = crate::keychain::storage_dir();
     let credentials = |dir: PathBuf| [dir.join(".credentials.json"), dir.join(".credentials.json.sealed")];
-    let custom = (storage != standard).then(|| credentials(storage));
+    let dario = home.join(".dario");
+    let custom = (storage != standard && storage != dario).then(|| credentials(storage));
     CREDENTIAL_STORES.into_iter().map(move |store| home.join(store))
         .chain(custom.into_iter().flatten())
+        .chain(credentials(dario))
         .chain(credentials(standard.clone()))
         .chain([standard.join(".device-keys.json")])
 }
@@ -239,13 +241,23 @@ static OWN_PROGRAM: LazyLock<Vec<PathBuf>> = LazyLock::new(|| {
     std::env::current_exe().map(|exe| program_paths(resolve(&exe))).unwrap_or_default()
 });
 
+// Keep the active profile first and protect both default stores even
+// when a session uses a custom config directory.
+fn profile_dirs(config: &Path, home: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![config.to_path_buf()];
+    for dir in [home.join(".dario"), home.join(".claude")] {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
 fn own_protected_paths() -> Vec<PathBuf> {
     let config = crate::config::config_dir();
-    let claude_home = home_dir().join(".claude");
-    let mut homes = vec![config.clone()];
-    if !homes.contains(&claude_home) {
-        homes.push(claude_home.clone());
-    }
+    let home = home_dir();
+    let claude_home = home.join(".claude");
+    let homes = profile_dirs(&config, &home);
     let mut listed = vec![claude_home.join("bridge-spawn"), claude_home.join("child-logs"), config.join("seed-admin")];
     listed.extend(OWN_PROGRAM.iter().cloned());
     for home in &homes {
@@ -526,7 +538,7 @@ impl Policy {
         let (mut mandate_writes, mut denied_writes, mut denied_reads) = (0usize, 0usize, 0usize);
         let (mut repo_read, mut repo_write, mut trusted_read, mut trusted_write) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut hosts = {
-            let config = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| home_dir().join(".claude"));
+            let config = crate::config::config_dir();
             let own: Vec<String> = std::env::current_dir().ok().into_iter().chain([home_dir(), config]).map(|p| p.to_string_lossy().into_owned()).collect();
             let grants = |repo: bool| -> Vec<String> {
                 tiers
@@ -1537,6 +1549,7 @@ fn write_denies_for_roots(policy: &Policy, cwd: &Path, roots: &[PathBuf]) -> Vec
         }
     };
     for name in [
+        ".dario",
         ".claude",
         ".claude.json",
         ".gitconfig",
@@ -1569,6 +1582,9 @@ fn write_denies_for_roots(policy: &Policy, cwd: &Path, roots: &[PathBuf]) -> Vec
         add(home.join(name));
     }
     add(config);
+    let storage = crate::keychain::storage_dir();
+    add(storage.join(".credentials.json"));
+    add(storage.join(".credentials.json.sealed"));
     for file in crate::agents::flag_agents_files() {
         add(file);
     }
@@ -1595,6 +1611,7 @@ fn write_denies_for_roots(policy: &Policy, cwd: &Path, roots: &[PathBuf]) -> Vec
         }
     }
     for name in CLAUDE_FOLDER_RUNS {
+        add(home.join(".dario").join(name));
         add(home.join(".claude").join(name));
     }
     for name in [
@@ -2999,6 +3016,7 @@ mod tests {
         assert_eq!(tail[..2], ["/bin/bash", "-c"]);
         let script = tail[2].strip_prefix("/bin/bash -c '").and_then(|rest| rest.strip_suffix('\'')).unwrap().replace("'\"'\"'", "'");
         let lines: Vec<&str> = script.lines().collect();
+        let (h, s) = (bridge::quote(&[h]), bridge::quote(&[s]));
         assert_eq!(lines[0], format!("_srt_sock={h}; [ -S \"$_srt_sock\" ] || _srt_sock=/proc/no-socket"));
         assert_eq!(lines[1], "{ socat TCP6-LISTEN:3128,ipv6only=0,fork,reuseaddr,nodelay,backlog=4096 \"UNIX-CONNECT:$_srt_sock\" || exec socat TCP4-LISTEN:3128,fork,reuseaddr,nodelay,backlog=4096 \"UNIX-CONNECT:$_srt_sock\"; } >/dev/null 2>&1 &");
         assert_eq!(lines[3], format!("_srt_sock={s}; [ -S \"$_srt_sock\" ] || _srt_sock=/proc/no-socket"));
@@ -3053,7 +3071,7 @@ mod tests {
         std::fs::write(root.join("home/.bashrc"), "").unwrap();
         std::fs::write(root.join("run/docker.sock"), "").unwrap();
         let root = crate::platform::canonicalize(&root).unwrap();
-        let at = |name: &str| root.join(name).to_string_lossy().into_owned();
+        let at = |name: &str| root.join(name).components().collect::<PathBuf>().to_string_lossy().into_owned();
         let lists = scrub::Lists {
             allow_write: vec![at("home"), at("run")],
             deny_read: vec![at("run/docker.sock"), at("run/dbus"), at("run/gone.sock")],
@@ -3256,6 +3274,13 @@ mod tests {
         let standard = json!({ "sandbox": { "credentials": { "preset": "standard" } } });
         assert!(denies_read_of(&enabled(), ".aws"), "hidden by default");
         assert!(denies_read_of(&enabled(), ".config/gcloud"));
+        let home = home_dir();
+        let protected = write_denies(&enabled(), &home);
+        for profile in [home.join(".dario"), home.join(".claude"), crate::config::config_dir()] {
+            assert!(protected.contains(&profile), "unprotected profile: {profile:?}");
+        }
+        assert!(denies_read_of(&enabled(), ".dario/.credentials.json"));
+        assert!(denies_read_of(&enabled(), ".dario/.credentials.json.sealed"));
         assert!(denies_read_of(&enabled(), ".claude/.credentials.json.sealed"));
         assert!(denies_read_of(&enabled(), ".claude/.device-keys.json"));
         assert!(!denies_read_of(&tiers_of(&[("userSettings", on.clone()), ("userSettings", none.clone())]), ".aws"));
@@ -3379,7 +3404,8 @@ mod tests {
         assert!(!policy.filesystem_disabled);
         assert!(policy.managed_domains_only && policy.strict_allowlist && !policy.allow_local_binding);
         assert!(policy.hide_credential_stores, "an unreadable managed preset reads as \"standard\"");
-        assert!(policy.deny_read.contains(&"/secret/key".to_string()), "a broken mask stays a deny");
+        let key = std::env::current_dir().unwrap().join("/secret/key");
+        assert!(policy.deny_read.iter().any(|entry| Path::new(entry) == key), "a broken mask stays a deny: {:?}", policy.deny_read);
         assert!(policy.deny_read.contains(&"/secret/dir".to_string()));
         assert!(!policy.allow_read.iter().any(|entry| entry.starts_with("/secret")), "a local grant may not reopen a managed deny");
         for (path, message) in [

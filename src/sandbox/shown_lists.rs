@@ -169,15 +169,6 @@ fn real_path_twins(entries: Vec<String>, read: bool, globs: bool, macos: bool, h
     out
 }
 
-fn homes(input: &Inputs) -> Vec<PathBuf> {
-    let mut out = vec![input.config.clone()];
-    let claude_home = input.home.join(".claude");
-    if !out.contains(&claude_home) {
-        out.push(claude_home);
-    }
-    out
-}
-
 fn temp_root_real(input: &Inputs) -> String {
     let real = text(&uo(&input.temp_root));
     if real.ends_with(std::path::MAIN_SEPARATOR) { real } else { format!("{real}{}", std::path::MAIN_SEPARATOR) }
@@ -274,7 +265,7 @@ pub(crate) fn build(input: &Inputs) -> Shown {
     let claude_home = home.join(".claude");
     let cwd = input.cwd;
     let launch = input.launch.filter(|launch| *launch != cwd);
-    let homes = homes(input);
+    let homes = super::profile_dirs(&input.config, home);
     let temp = temp_root_real(input);
     let temp_path = PathBuf::from(&temp);
     let gate = input.gate;
@@ -718,7 +709,11 @@ mod tests {
 
         let reads: Vec<&str> = shown.reads_denied.iter().map(String::as_str).collect();
         assert_eq!(reads[0], s(&real.join("cfg/seed-admin")));
-        assert_eq!(&reads[1..5], [s(&real.join("cfg/daemon")), s(&real.join("cfg/file-history")), s(&real.join("home/.claude/daemon")), s(&real.join("home/.claude/file-history"))]);
+        assert_eq!(&reads[1..7], [
+            s(&real.join("cfg/daemon")), s(&real.join("cfg/file-history")),
+            s(&real.join("home/.dario/daemon")), s(&real.join("home/.dario/file-history")),
+            s(&real.join("home/.claude/daemon")), s(&real.join("home/.claude/file-history")),
+        ]);
         assert!(reads.contains(&"/dev/tty[p-w]*"));
         let ide = reads.iter().position(|entry| *entry == s(&link.join("cfg/ide"))).unwrap();
         assert_eq!(&reads[ide..], [s(&link.join("cfg/ide")), s(&link.join("home/secrets")), s(&real.join("cfg/ide")), s(&real.join("home/secrets"))]);

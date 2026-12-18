@@ -165,6 +165,11 @@ pub(crate) fn save_console_key(script: &str) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn delete_console_key() -> bool {
+    let run = security(&["delete-generic-password", "-a", &account(), "-s", &service_for("")], None);
+    matches!(run.exit, Some(0 | ITEM_NOT_FOUND))
+}
+
 /// The Console key is a separate item, without a stale value to serve.
 pub(crate) fn read_console_key() -> Run {
     let run = security_within(&["find-generic-password", "-a", &account(), "-w", "-s", &service_for("")], None, SLOW_READ_MS);
@@ -1348,9 +1353,12 @@ pub(crate) fn delete() -> bool {
         Store::Keychain => primary_delete(),
         Store::CredMan => credman::delete(),
         Store::SecretService => {
-            let cleared = secret_tool("clear", None).exit == Some(0);
+            let run = secret_tool("clear", None);
             drop_cache();
-            cleared
+            // A missing record is already logged out. Confirm absence on
+            // an ambiguous exit rather than treating a locked store as empty.
+            run.exit == Some(0) || (run.exit == Some(1)
+                && matches!(secret_service_record(secret_tool("lookup", None)), StrictRead::Absent))
         }
         Store::Plaintext => plaintext_remove(),
     }
@@ -1609,6 +1617,8 @@ mod tests {
         assert!(read_unavailable());
         let before = std::fs::read(plaintext_path()).unwrap();
         assert!(update(&json!({"token":"synthetic"})).is_err());
+        assert!(!delete_console_key());
+        assert!(crate::oauth::clear().is_err(), "logout must report a refused deletion");
         assert_eq!(std::fs::read(plaintext_path()).unwrap(), before);
         assert!(service_for(CREDENTIALS_ITEM).starts_with("Dario Code"));
     }

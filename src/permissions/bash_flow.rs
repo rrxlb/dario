@@ -954,8 +954,8 @@ mod tests {
         assert_eq!(p.b, B::Ask);
         let sentence = format!(
             "{} resolves through a symlink to {}, which is outside the allowed working directories",
-            proj.join("out/f.txt").display(),
-            root.join("elsewhere/f.txt").display()
+            proj.join("out").join("f.txt").display(),
+            root.join("elsewhere").join("f.txt").display()
         );
         assert_eq!(p.message, sentence);
         assert!(matches!(&p.reason, Some(Reason::Safety { reason, approvable: false, .. }) if *reason == sentence), "{:?}", p.reason);

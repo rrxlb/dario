@@ -540,6 +540,10 @@ pub(crate) fn read_store(path: &Path) -> Result<Option<String>, Refusal> {
 }
 
 fn read_store_now(path: &Path) -> Result<Option<String>, Refusal> {
+    #[cfg(windows)]
+    if path.as_os_str() == NULL_DEVICE {
+        return Ok(None);
+    }
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     // On Windows this is libuv's `fs__open` flag set (`FILE_FLAG_BACKUP_SEMANTICS`),

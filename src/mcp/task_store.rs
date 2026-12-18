@@ -164,6 +164,19 @@ fn valid_registry_id(id: &str) -> bool {
 /// (0775 under a umask of 002): they are made with the default mode and only
 /// their owner is checked. The `mcp-tasks` folder is private: 0700, and
 /// refused once opened to anyone else.
+// On Windows FILE_FLAG_OPEN_REPARSE_POINT opens the link itself. Check
+// the resulting handle before using the path for children or lock records.
+fn reject_redirect(info: &fs::Metadata) -> Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        anyhow::ensure!(info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0, "MCP task path is a reparse point");
+    }
+    anyhow::ensure!(!info.is_symlink(), "MCP task path is a symbolic link");
+    Ok(())
+}
+
 fn directory(path: &Path, create: bool, private: bool) -> Result<Option<File>> {
     if create {
         let made = if private { fs::DirBuilder::new().mode(0o700).create(path) } else { fs::create_dir(path) };
@@ -175,7 +188,8 @@ fn directory(path: &Path, create: bool, private: bool) -> Result<Option<File>> {
     match OpenOptions::new().read(true).custom_flags(crate::platform::O_DIRECTORY | crate::platform::O_NOFOLLOW | crate::platform::O_CLOEXEC).open(path) {
         Ok(file) => {
             let info = file.metadata()?;
-            anyhow::ensure!(crate::platform::owned_by_euid(&info) && (!private || crate::platform::mode_clear(&info, 0o077)), "MCP task directory is not owned and protected");
+            reject_redirect(&info)?;
+            anyhow::ensure!(info.is_dir() && crate::platform::owned_by_euid(&info) && (!private || crate::platform::mode_clear(&info, 0o077)), "MCP task directory is not owned and protected");
             Ok(Some(file))
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound && !create => Ok(None),
@@ -190,6 +204,12 @@ fn checked_file(path: &Path, lock: bool) -> Result<Option<File>> {
     match options.open(path) {
         Ok(file) => {
             let info = file.metadata()?;
+            reject_redirect(&info)?;
+            #[cfg(windows)]
+            {
+                use crate::platform::MetadataExt;
+                anyhow::ensure!(crate::platform::fstat(&file)?.nlink() == 1, "MCP task file has multiple links");
+            }
             anyhow::ensure!(info.is_file() && crate::platform::owned_by_euid(&info)
                 && crate::platform::mode_clear(&info, 0o077) && crate::platform::single_link(&info) && info.len() <= MAX_BYTES, "Invalid private MCP task file");
             Ok(Some(file))
@@ -352,6 +372,19 @@ mod tests {
         assert_eq!(mode(&dir.0.join(&session).join("mcp-tasks")), 0o700);
         fs::set_permissions(dir.0.join(&session).join("mcp-tasks"), fs::Permissions::from_mode(0o770)).unwrap();
         assert!(Store::open(&dir.0.join(format!("{session}.jsonl")), false).is_err(), "the records' folder stays private");
+    }
+
+    #[test]
+    fn redirected_task_records_are_refused() {
+        let dir = Fixture::new();
+        let outside = dir.0.join("unrelated");
+        fs::write(&outside, b"untouched").unwrap();
+        let record = dir.0.join("record.json");
+        fs::hard_link(&outside, &record).unwrap();
+        assert!(checked_file(&record, false).is_err());
+        assert!(checked_file(&record, true).is_err());
+        assert!(directory(&outside, false, false).is_err());
+        assert_eq!(fs::read(outside).unwrap(), b"untouched");
     }
 
     #[test]

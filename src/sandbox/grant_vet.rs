@@ -51,7 +51,7 @@ pub(super) fn within(root: &Path, path: &Path, fold: bool) -> bool {
 fn link_target(base: Option<&Path>, target: &Path) -> Option<PathBuf> {
     let parts: Vec<Component> = target.components().collect();
     let dot_dot = |part: &Component| matches!(part, Component::ParentDir);
-    if target.is_absolute() {
+    if crate::platform::is_absolute(target) {
         if parts.iter().any(dot_dot) {
             return None;
         }

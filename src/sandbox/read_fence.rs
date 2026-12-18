@@ -167,7 +167,12 @@ fn first_link(path: &Path) -> Option<Option<(PathBuf, PathBuf)>> {
             _ => None,
         })
         .collect();
-    let mut at = PathBuf::from("/");
+    let mut at = path.components()
+        .take_while(|part| matches!(part, Component::Prefix(_) | Component::RootDir))
+        .collect::<PathBuf>();
+    if at.as_os_str().is_empty() {
+        at.push("/");
+    }
     for (index, name) in parts.iter().enumerate() {
         at.push(name);
         match std::fs::read_link(&at) {
@@ -179,6 +184,8 @@ fn first_link(path: &Path) -> Option<Option<(PathBuf, PathBuf)>> {
                 }
                 return Some(Some((at, next)));
             }
+            #[cfg(windows)]
+            Err(error) if error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_NOT_A_REPARSE_POINT as i32) => continue,
             Err(error) if crate::platform::errno(&error) == Some(libc::EINVAL) => continue,
             Err(error) if matches!(crate::platform::errno(&error), Some(libc::ENOENT | libc::ENOTDIR)) => return Some(None),
             Err(_) => return None,

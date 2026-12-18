@@ -1120,6 +1120,8 @@ pub(crate) fn write_output_file(path: &Path, contents: &[u8], exclusive: bool) -
     let identity = Some((meta.ino(), meta.dev()));
     let refusal = if created && meta.ino() == 0 {
         Some(format!("{name}: file identity cannot be verified on this filesystem; use a local volume"))
+    } else if meta.file_type().is_symlink() {
+        Some(format!("{name} is a symlink (or its path loops through symlinks); use a regular file at a plain path"))
     } else if !meta.is_file() {
         Some(format!("{name} is not a regular file"))
     } else if meta.nlink() > 1 {

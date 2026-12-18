@@ -110,7 +110,7 @@ fn folded(text: &str) -> String {
 
 fn sign_in_dirs() -> Vec<PathBuf> {
     let mut dirs = vec![PathBuf::from(crate::unicode_norm::nfc(&crate::config::config_dir().to_string_lossy()))];
-    dirs.extend(crate::platform::home_dir().map(|home| home.join(".claude")));
+    dirs.extend(crate::platform::home_dir().into_iter().flat_map(|home| [home.join(".dario"), home.join(".claude")]));
     dirs.push(crate::keychain::storage_dir());
     let mut out: Vec<PathBuf> = Vec::new();
     for dir in dirs {

@@ -1386,7 +1386,9 @@ pub(crate) async fn clear_for_sign_in(endpoints: &Endpoints, tokens: &TokenSet, 
         }
     }
     let incoming = Identity::of_sign_in(tokens, profile);
-    delete_keychain_api_key();
+    if cfg!(target_os = "macos") && !keychain::delete_console_key() {
+        return Err("Cannot remove the previous API key from macOS Keychain. Unlock it and retry sign-in.");
+    }
     let _ = remove_console_profile();
     let design = read_credentials().get("designOauth").cloned();
     if let Some(refresh) = design.as_ref().and_then(|oauth| oauth.get("refreshToken")).and_then(Value::as_str) {
@@ -1398,10 +1400,8 @@ pub(crate) async fn clear_for_sign_in(endpoints: &Endpoints, tokens: &TokenSet, 
     if keep_stored_login && !keep_login {
         crate::skills::debug_log_line("[performLogout] re-login: the account entry no longer names the account the sign-in judged it by; removing the stored login");
     }
-    let _ = mutate_credentials(|root| {
-        relogin_prune(root, keep_login);
-        true
-    });
+    mutate_credentials(|root| relogin_prune(root, keep_login))
+        .map_err(|_| "Cannot clear the previous login. Unlock the credential store and retry sign-in.")?;
     let write = || {
         config::transact_global(|root| {
             if let Some(object) = root.as_object_mut() {
@@ -1419,9 +1419,11 @@ pub(crate) async fn clear_for_sign_in(endpoints: &Endpoints, tokens: &TokenSet, 
     Ok(DepartingLogin { may_remain })
 }
 
-fn relogin_prune(root: &mut Value, keep_login: bool) {
-    let Some(object) = root.as_object_mut() else { return };
+fn relogin_prune(root: &mut Value, keep_login: bool) -> bool {
+    let Some(object) = root.as_object_mut() else { return false };
+    let mut changed = false;
     for key in [
+        "primaryApiKey",
         "claudeAiOauth",
         "organizationUuid",
         "trustedDeviceToken",
@@ -1440,20 +1442,13 @@ fn relogin_prune(root: &mut Value, keep_login: bool) {
         if key == "claudeAiOauth" && keep_login {
             continue;
         }
-        object.remove(key);
+        changed |= object.remove(key).is_some();
     }
+    changed
 }
 
 fn api_key_format_ok(key: &str) -> bool {
     !key.is_empty() && key.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
-}
-
-fn delete_keychain_api_key() {
-    if !cfg!(target_os = "macos") {
-        let _ = mutate_credentials(|root| root.as_object_mut().is_some_and(|obj| obj.remove("primaryApiKey").is_some()));
-        return;
-    }
-    let _ = keychain::security(&["delete-generic-password", "-a", &keychain::account(), "-s", &keychain::service_for("")], None);
 }
 
 pub(crate) fn store_api_key(key: &str) -> Result<()> {
@@ -1493,16 +1488,6 @@ pub(crate) fn store_api_key(key: &str) -> Result<()> {
         object.insert("customApiKeyResponses".into(), json!({"approved": approved, "rejected": rejected}));
         Ok(())
     })
-}
-
-pub(crate) fn remove_api_key() {
-    delete_keychain_api_key();
-    let _ = config::transact_global(|root| {
-        if let Some(object) = root.as_object_mut() {
-            object.remove("primaryApiKey");
-        }
-        Ok(())
-    });
 }
 
 pub(crate) fn stored_api_key() -> Option<String> {
@@ -2807,7 +2792,7 @@ fn blank_refresh(value: &Value) -> bool {
 
 pub fn clear() -> Result<()> {
     let _guard = CREDENTIAL_WRITES.lock();
-    let _storage = storage_write_lock().ok();
+    let _storage = storage_write_lock()?;
     keychain::expire_cache();
     let record = (0..2).find_map(|_| match read_credentials_strict(Inaccessible::FailureIfTransient) {
         StrictRead::Failed => None,
@@ -2817,7 +2802,10 @@ pub fn clear() -> Result<()> {
     if record.is_none() {
         crate::skills::debug_log_line("logout: secure storage could not be read, so the device identity is not carried across the wipe");
     }
-    keychain::delete();
+    if !keychain::delete() {
+        keychain::drop_cache();
+        bail!("Could not confirm deletion of saved credentials. Unlock the credential store and retry logout.");
+    }
     if let Some(carried) = record.as_ref().and_then(logout_carry) {
         let mut written = false;
         for _ in 0..2 {
@@ -2941,15 +2929,17 @@ pub async fn logout(clear_onboarding: bool) -> Result<Logout> {
     }
     crate::gateway_signin::logout::revoke_stored().await;
     std::env::remove_var("CLAUDE_CODE_OAUTH_TOKEN");
-    remove_api_key();
+    let console_cleared = !cfg!(target_os = "macos") || keychain::delete_console_key();
     if let (Some(refresh), Some(endpoints)) = (remove_console_profile(), endpoints.as_ref()) {
         revoke(endpoints, &refresh, Some(CONSOLE_PROFILE_CLIENT)).await;
     }
-    clear()?;
+    // Still clear local account state and finish revocation on storage errors.
+    let credentials_cleared = clear();
     crate::gateway_signin::logout::forget();
     crate::policy_limits::clear_cache();
     let saved = crate::config::transact_global(|root| {
         let Some(object) = root.as_object_mut() else { return Ok(()) };
+        object.remove("primaryApiKey");
         if clear_onboarding {
             object.insert("hasCompletedOnboarding".into(), Value::Bool(false));
             object.insert("subscriptionNoticeCount".into(), json!(0));
@@ -2980,6 +2970,10 @@ pub async fn logout(clear_onboarding: bool) -> Result<Logout> {
         if let Some(left) = left_on_file(&crate::config::global_config_path()) {
             return Err(left.into());
         }
+    }
+    credentials_cleared?;
+    if !console_cleared {
+        bail!("Could not remove the API key from macOS Keychain. Unlock it and retry logout.");
     }
     Ok(Logout { revoke_unconfirmed })
 }
@@ -3836,6 +3830,7 @@ mod tests {
         let record = || {
             json!({
                 "claudeAiOauth": {"accessToken": "a"},
+                "primaryApiKey": "previous-account",
                 "hybridOauth": {}, "chatHistoryOauth": {}, "trustedDeviceByAccount": {}, "cloudSessionsSignInEnded": true,
                 "mcpOAuth": {"srv": {}}, "pluginSecrets": {}, "coworkRemoteDevice": {"id": "d"},
             })

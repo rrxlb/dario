@@ -36,6 +36,9 @@ cargo test --locked --bin claude "$@" \
   config::project_env:: \
   skills::install_probe_tests::a_kept_install_probe_gives_way_to_each_change_it_was_read_from \
   config::global_root_shared_tests:: \
+  permissions::write_guard::tests::claude_folder_and_settings_are_guarded_but_worktrees_are_not \
+  sandbox::tests::the_known_credential_stores_stay_hidden_unless_a_trusted_preset_turns_the_list_off \
+  mcp::task_store::tests::redirected_task_records_are_refused \
   keychain:: \
   mcp_oauth:: \
   oauth::tests:: \
