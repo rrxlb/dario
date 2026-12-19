@@ -323,6 +323,7 @@ fn engine(interactive: bool) -> &'static Arc<Engine> {
 }
 
 pub(crate) fn start_interactive() {
+    if !crate::privacy::plugin_sync() { return; }
     let account = account_sync();
     if account || interactive_gate() {
         engine(true).start();
@@ -340,6 +341,7 @@ pub(crate) fn start_interactive() {
 }
 
 pub(crate) fn start_print() -> Option<Instant> {
+    if !crate::privacy::plugin_sync() { return None; }
     if !print_gate() {
         return None;
     }

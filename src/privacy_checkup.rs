@@ -336,6 +336,9 @@ fn production_send_ok() -> bool {
 static ASKING: AtomicBool = AtomicBool::new(false);
 
 pub async fn refresh() {
+    if !crate::privacy::background() {
+        return;
+    }
     if ASKING.swap(true, Ordering::SeqCst) {
         return;
     }

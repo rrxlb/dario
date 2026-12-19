@@ -1,7 +1,7 @@
-Usage: claude [options] [command] [prompt]
+Usage: dario [options] [command] [prompt]
 
-Claude Code - starts an interactive session by default, use -p/--print for
-non-interactive output
+Dario Code starts an interactive session by default. Use -p or --print for
+non-interactive output. Run dario security status to check privacy settings.
 
 Arguments:
   prompt                                Your prompt
@@ -304,6 +304,7 @@ Commands:
                                         worktree. Its conversation is kept:
                                         `claude --resume` lists it. Works on
                                         sessions that have already exited
+  security <command>                    Inspect privacy and network activity
   setup-token                           Set up a long-lived authentication token
                                         (requires Claude subscription)
   stop|kill <id>                        Stop a background session. Its

@@ -302,6 +302,7 @@ async fn send_to_session(id: &str, prompt: &str) -> Result<(), String> {
         "parent_tool_use_id": null,
         "message": {"role": "user", "content": prompt},
     }}]});
+    crate::privacy::json(API, crate::privacy::Purpose::Cloud, &body).await?;
     let response = cloud_request(client().post(format!("{API}/v1/code/sessions/{id}/events")), &token, true)
         .json(&body)
         .send()
@@ -758,15 +759,19 @@ fn naming_message(task: &str) -> String {
 async fn title_and_branch(token: &str, org: &str, print: bool, description: &str) -> (String, String) {
     use crate::policy_limits::{tainted, verdict_absent};
     let fallback = || (default_title(description, tainted("ldr")), "claude/task".to_string());
+    // Never disclose the prompt to a second service just to generate a title.
+    if !crate::privacy::background() { return fallback(); }
     if let Some(why) = naming_held(verdict_absent(), tainted("hipaa"), tainted("zdr") || tainted("ldr")) {
         crate::skills::debug_log_at("debug", &format!("Session name request not sent ({why}); using the default title and branch"));
         return fallback();
     }
+    let naming = json!({"first_session_message": naming_message(description)});
+    if crate::privacy::json(API, crate::privacy::Purpose::Cloud, &naming).await.is_err() { return fallback(); }
     let response = match cloud_request(client().post(format!("{API}/api/organizations/{org}/dust/generate_title_and_branch")), token, print)
         .header("anthropic-beta", "oauth-2025-04-20")
         .header("x-organization-uuid", org)
         .timeout(Duration::from_secs(15))
-        .json(&json!({"first_session_message": naming_message(description)}))
+        .json(&naming)
         .send()
         .await
     {
@@ -939,6 +944,10 @@ async fn create_session_after_progress(
         "session_context": session_context,
         "environment_id": environment,
     });
+    if let Err(message) = crate::privacy::json(API, crate::privacy::Purpose::Cloud, &body).await {
+        progress.finish();
+        return Err(create_failed(message));
+    }
     let response = cloud_request(client().post(format!("{API}/v1/sessions")), &token, false)
         .header("anthropic-beta", "ccr-byoc-2025-07-29")
         .header("x-organization-uuid", &org)

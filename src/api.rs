@@ -3492,6 +3492,7 @@ impl ApiClient {
                 }
             }
         }
+        crate::privacy::model(&request);
         let foreign = |io: &&tokio::runtime::Handle| {
             tokio::runtime::Handle::try_current().map_or(true, |current| current.id() != io.id())
         };
@@ -7165,6 +7166,7 @@ impl ApiClient {
                 self.sign_lane_in(&mut request, body.as_bytes().expect("buffered JSON"), None);
                 *request.body_mut() = Some(body);
             }
+            crate::privacy::model(&request);
             let result = if let Some(helper) = helper {
                 let response = helper_http_client()?.execute(request).await;
                 if let Ok(response) = &response {

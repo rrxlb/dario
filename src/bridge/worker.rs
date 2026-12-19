@@ -223,6 +223,7 @@ impl Lane {
 }
 
 struct Inner {
+    privacy: crate::privacy::RemoteConsent,
     base: String,
     session_id: String,
     epoch: u64,
@@ -376,6 +377,7 @@ impl WorkerTransport {
         let (stop, _) = watch::channel(false);
         WorkerTransport {
             inner: Arc::new(Inner {
+                privacy: Default::default(),
                 base,
                 session_id,
                 epoch: config.epoch,
@@ -817,6 +819,11 @@ impl WorkerTransport {
     }
 
     async fn upload(&self, kind: LaneKind, body: &Value) -> bool {
+        let payload = body.to_string();
+        if !self.inner.privacy.allow(&self.inner.base, payload.as_bytes()).await {
+            self.close();
+            return true;
+        }
         let method = if kind == LaneKind::State { reqwest::Method::PUT } else { reqwest::Method::POST };
         let mut stop = self.inner.stop.subscribe();
         let mut attempt: u32 = 0;
@@ -830,7 +837,7 @@ impl WorkerTransport {
             let request = self.request(method.clone(), kind.path())
                 .header("Content-Type", "application/json")
                 .timeout(Duration::from_secs(30))
-                .body(body.to_string());
+                .body(payload.clone());
             let sent = tokio::select! {
                 sent = self.send(request) => sent,
                 _ = stop.changed() => return false,

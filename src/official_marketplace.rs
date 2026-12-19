@@ -321,6 +321,7 @@ pub(crate) fn link_stays_inside(root: &Path, link: &Path) -> bool {
 }
 
 pub async fn auto_install() {
+    if !crate::privacy::plugin_sync() { return; }
     let global = config::read_global_root();
     if !due(&global, chrono::Utc::now().timestamp_millis()) {
         return;

@@ -76,6 +76,9 @@ fn third_party_provider() -> bool {
 }
 
 pub fn spawn_background(session: Session) {
+    if !crate::privacy::background() {
+        return;
+    }
     if crate::env_registry::env_bool("CLAUDE_CODE_EXIT_AFTER_FIRST_RENDER") {
         return;
     }

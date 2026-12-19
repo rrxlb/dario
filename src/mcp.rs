@@ -6348,7 +6348,11 @@ async fn read_list_subscription(
 
 impl Client {
     async fn connect(server: &str, config: &ServerConfig, session: bool) -> Result<Client> {
-        crate::execution_policy::check_server(server, config)?;
+        let approval = crate::execution_policy::check_server(server, config);
+        if let Some(url) = config.url.as_deref().and_then(|url| reqwest::Url::parse(url).ok()) {
+            crate::privacy::observe(&url, crate::privacy::Purpose::Mcp, 0, approval.is_ok(), false);
+        }
+        approval?;
         if crate::execution_policy::hardened() && config.transport_name() == "stdio"
             && ((server == COMPUTER_USE && policy::computer_use::local(config)) || crate::chrome::runs_in_process(server))
         {

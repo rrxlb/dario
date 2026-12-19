@@ -11,7 +11,6 @@ pub const NO_PROJECT_THREAD: &str = "not delivered: this session is not on a pro
 
 const MIB: u64 = 1_048_576;
 const BUFFERED_LIMIT: u64 = 31_457_280;
-const STREAMED_LIMIT: u64 = 500 * MIB;
 const SMALL_FILE: u64 = MIB;
 const BUFFERED_TIMEOUT: Duration = Duration::from_millis(35_000);
 const MAX_SIDE: u32 = 8000;
@@ -247,7 +246,13 @@ pub async fn resolve(rt: &Runtime, entries: &[Value], lane: &str, originals_only
     let outcomes: Vec<(usize, Result<Sent, Failure>)> = futures_util::stream::iter(jobs)
         .map(|(index, path, size)| {
             let lane = lane.clone();
-            async move { (index, upload(Path::new(&path), size, &lane, originals_only).await) }
+            async move {
+                let result = match crate::execution_policy::tool_refusal(rt, Path::new(&path)) {
+                    Some(reason) => Err(Failure::plain(reason, "policy")),
+                    None => upload(Path::new(&path), size, &lane, originals_only).await,
+                };
+                (index, result)
+            }
         })
         .buffered(UPLOADS_AT_ONCE)
         .collect()
@@ -323,33 +328,29 @@ async fn upload(path: &Path, size: u64, lane: &str, originals_only: bool) -> Res
         .unwrap_or(2)
         .clamp(1, 2) as usize;
     let no_scaled_copies = !crate::config::growthbook_gate("tengu_level_wren");
-    let limit = STREAMED_LIMIT.min(server_limit().unwrap_or(STREAMED_LIMIT));
+    let limit = BUFFERED_LIMIT.min(server_limit().unwrap_or(BUFFERED_LIMIT));
     if size > SMALL_FILE && size > limit {
         return Err(Failure::plain(over_limit(size, Some(limit)), "too_large"));
     }
-    let bytes = if size <= BUFFERED_LIMIT {
-        match tokio::fs::read(path).await {
-            Ok(bytes) => Some(bytes),
-            Err(error) => return Err(Failure::plain(format!("upload failed: could not read file ({error})"), "read_failed")),
-        }
-    } else {
-        None
-    };
-    let scaled = match &bytes {
-        Some(bytes) if !originals_only && !no_scaled_copies => scale(bytes, wire_type(&name)),
-        _ => None,
-    };
+    // Inspect and send one immutable snapshot, including across retries.
+    use tokio::io::AsyncReadExt;
+    let mut bytes = Vec::new();
+    let file = tokio::fs::File::open(path).await.map_err(|_| Failure::plain("could not open attachment", "read_failed"))?;
+    file.take(limit + 1).read_to_end(&mut bytes).await.map_err(|_| Failure::plain("could not read attachment", "read_failed"))?;
+    if bytes.len() as u64 != size || size > limit {
+        return Err(Failure::plain("attachment changed or exceeds the inspection limit", "read_failed"));
+    }
+    let scaled = if !originals_only && !no_scaled_copies { scale(&bytes, wire_type(&name)) } else { None };
+    let data = scaled.as_ref().map_or(&bytes, |copy| &copy.bytes);
+    let base = base_url();
+    crate::privacy::attachment(&base, &name, data).await.map_err(|reason| Failure::plain(reason, "policy"))?;
     let mut made = 0usize;
     let mut first_at: Option<Instant> = None;
     let mut resend: Option<ResendGuard> = None;
     loop {
         made += 1;
         first_at.get_or_insert_with(Instant::now);
-        let attempt = match (&scaled, &bytes) {
-            (Some(copy), _) => post_buffered(copy.bytes.clone(), &name, lane).await,
-            (None, Some(bytes)) => post_buffered(bytes.clone(), &name, lane).await,
-            (None, None) => post_streamed(path, size, &name, lane).await,
-        };
+        let attempt = post_buffered(data.clone(), &name, lane, &base).await;
         drop(resend.take());
         let failure = match attempt {
             Ok(file_uuid) => {
@@ -399,9 +400,8 @@ impl Drop for ResendGuard {
     }
 }
 
-fn request(boundary: &str, length: u64, lane: &str, token: &str) -> Result<reqwest::RequestBuilder, Failure> {
-    let base = base_url();
-    if !crate::oauth::endpoints().is_ok_and(|endpoints| crate::api::credential_origin::matches(&endpoints.base_api_url, &base)) {
+fn request(boundary: &str, length: u64, lane: &str, token: &str, base: &str) -> Result<reqwest::RequestBuilder, Failure> {
+    if !crate::oauth::endpoints().is_ok_and(|endpoints| crate::api::credential_origin::matches(&endpoints.base_api_url, base)) {
         return Err(Failure::plain("upload disabled: endpoint does not match OAuth origin", "policy"));
     }
     Ok(crate::bridge::api::client()
@@ -414,7 +414,7 @@ fn request(boundary: &str, length: u64, lane: &str, token: &str) -> Result<reqwe
         .header("x-claude-code-upload-lane", lane))
 }
 
-async fn post_buffered(bytes: Vec<u8>, name: &str, lane: &str) -> Result<String, Failure> {
+async fn post_buffered(bytes: Vec<u8>, name: &str, lane: &str, base: &str) -> Result<String, Failure> {
     let Some(token) = crate::bridge::api::access_token().await else {
         return Err(Failure::plain("upload failed: no OAuth token available", "no_token"));
     };
@@ -424,7 +424,7 @@ async fn post_buffered(bytes: Vec<u8>, name: &str, lane: &str) -> Result<String,
     body.extend_from_slice(&bytes);
     body.extend_from_slice(&tail);
     let length = body.len() as u64;
-    let sent = request(&boundary, length, lane, &token)?
+    let sent = request(&boundary, length, lane, &token, base)?
         .timeout(BUFFERED_TIMEOUT)
         .body(body)
         .send()
@@ -436,62 +436,6 @@ async fn post_buffered(bytes: Vec<u8>, name: &str, lane: &str) -> Result<String,
             "network_error",
         )),
         Err(error) => Err(network_failure(&error)),
-    }
-}
-
-async fn post_streamed(path: &Path, size: u64, name: &str, lane: &str) -> Result<String, Failure> {
-    let Some(token) = crate::bridge::api::access_token().await else {
-        return Err(Failure::plain("upload failed: no OAuth token available", "no_token"));
-    };
-    let file = match tokio::fs::File::open(path).await {
-        Ok(file) => file,
-        Err(error) => return Err(Failure::plain(format!("upload failed: could not read file ({error})"), "read_failed")),
-    };
-    let (boundary, head, tail) = multipart(name, wire_type(name));
-    let length = head.len() as u64 + size + tail.len() as u64;
-    const CHUNK: usize = 262_144;
-    let chunks = futures_util::stream::unfold((file, size), |(mut file, left)| async move {
-        use tokio::io::AsyncReadExt;
-        if left == 0 {
-            return None;
-        }
-        let mut buffer = vec![0u8; CHUNK.min(left as usize)];
-        match file.read(&mut buffer).await {
-            Ok(0) => Some((
-                Err(std::io::Error::other("the file became shorter while it was being uploaded")),
-                (file, 0),
-            )),
-            Ok(read) => {
-                buffer.truncate(read);
-                Some((Ok(buffer), (file, left - read as u64)))
-            }
-            Err(error) => Some((Err(std::io::Error::other(format!("could not read file ({error})"))), (file, 0))),
-        }
-    });
-    let body = futures_util::stream::once(async move { Ok::<Vec<u8>, std::io::Error>(head) })
-        .chain(chunks)
-        .chain(futures_util::stream::once(async move { Ok::<Vec<u8>, std::io::Error>(tail) }));
-    let sent = request(&boundary, length, lane, &token)?
-        .body(reqwest::Body::wrap_stream(body))
-        .send()
-        .await;
-    match sent {
-        Ok(response) => answer(response, size).await,
-        Err(error) => {
-            let chain = format!("{error:?}");
-            if chain.contains("file became shorter") || chain.contains("could not read file") {
-                let reason = if chain.contains("file became shorter") {
-                    "the file became shorter while it was being uploaded".to_string()
-                } else {
-                    "could not read file".to_string()
-                };
-                return Err(Failure::plain(format!("upload failed: {reason}"), "read_failed"));
-            }
-            if chain.contains("connection reset") || chain.contains("ConnectionReset") || chain.contains("broken pipe") {
-                return Err(Failure::plain("upload failed: the connection closed before the server answered", "connection_lost"));
-            }
-            Err(network_failure(&error))
-        }
     }
 }
 
@@ -778,7 +722,7 @@ pub fn refusal(rt: &Runtime, raw: &str) -> Option<String> {
 mod tests {
     #[test]
     fn uploads_name_the_client_version() {
-        let sent = super::request("b", 9, "bulk", "tok").unwrap_or_else(|error| panic!("{}", error.error)).build().unwrap();
+        let sent = super::request("b", 9, "bulk", "tok", &super::base_url()).unwrap_or_else(|error| panic!("{}", error.error)).build().unwrap();
         let names: Vec<&str> = sent.headers().keys().map(|name| name.as_str()).collect();
         assert_eq!(names, ["user-agent", "anthropic-client-version", "authorization", "content-type", "content-length", "x-claude-code-upload-lane"]);
         assert_eq!(sent.headers()["anthropic-client-version"], crate::config::VERSION);

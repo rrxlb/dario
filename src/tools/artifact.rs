@@ -267,6 +267,9 @@ pub(super) async fn frame_send_to(
     timeout: Duration,
 ) -> Result<Answer, String> {
     let Link { base, token, .. } = link;
+    if let Some(data) = body {
+        crate::privacy::json(base, crate::privacy::Purpose::Cloud, data).await?;
+    }
     let mut request = crate::cloud::http_client()
         .request(method, format!("{base}{path}"))
         .header("accept", FRAME_ACCEPT)

@@ -309,6 +309,7 @@ const TITLE_PROMPT: [&str; 12] = [
 ];
 
 async fn issue_title(rt: &crate::tools::Runtime, description: &str) -> String {
+    if !crate::privacy::background() { return fallback_title(description); }
     let api = &rt.api;
     let model = crate::plugin_eval::graders::small_fast_model();
     let Ok(scope) = api.request_scope() else { return fallback_title(description) };

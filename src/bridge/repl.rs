@@ -280,6 +280,7 @@ pub(crate) async fn create_code_session(title: &str, cwd: &str, model: &str, tag
         "config": {"cwd": cwd, "model": model},
     });
     let url = format!("{}/v1/code/sessions", api_base());
+    crate::privacy::json(&url, crate::privacy::Purpose::Cloud, &body).await.map_err(Failure::terminal)?;
     let mut last = None;
     for attempt in 0..3 {
         if attempt > 0 {

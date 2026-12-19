@@ -154,6 +154,8 @@ impl Api {
 
     pub async fn register(&self, body: &Value) -> Result<Value, BridgeError> {
         let url = format!("{}/v1/environments/bridge", self.base);
+        crate::privacy::json(&url, crate::privacy::Purpose::Cloud, body).await
+            .map_err(|reason| BridgeError { message: reason.into(), status: 0, error_type: Some("privacy".into()) })?;
         let (status, data) = self.signed_in(|client| client.post(&url).json(body), 15_000).await?;
         if status == 409 && error_type(&data).as_deref() == Some("bridge_folder_already_served") {
             return Err(BridgeError {
@@ -309,6 +311,7 @@ fn sessions_request(builder: reqwest::RequestBuilder, token: &str) -> reqwest::R
 pub async fn create_session(base: &str, body: &Value) -> Option<String> {
     let token = access_token().await?;
     let org = crate::oauth::organization_uuid().await?;
+    crate::privacy::json(base, crate::privacy::Purpose::Cloud, body).await.ok()?;
     let response = sessions_request(client().post(format!("{base}/v1/code/sessions")), &token)
         .header("x-organization-uuid", org)
         .json(body)

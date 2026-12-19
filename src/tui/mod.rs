@@ -118,6 +118,7 @@ mod verbs;
 mod workflows;
 mod worktree_exit;
 mod network_ask;
+pub(crate) mod upload_consent;
 mod plan_clear;
 mod rc_autostart;
 mod queued_hint;
@@ -7246,6 +7247,7 @@ impl App {
             || self.elicitation.is_some()
             || self.notice.is_some()
             || managed_consent::session_active()
+            || upload_consent::active()
             || network_ask::open()
             || crate::mods::ui::dialog_pane().is_some()
             || self.missed_cron.is_some()
@@ -10703,6 +10705,9 @@ impl App {
         }
         // A sandboxed command's ask about a host no rule names holds the
         // top of the screen until it is answered.
+        if upload_consent::key(key) {
+            return Ok(());
+        }
         if network_ask::key(key, &self.cwd, &self.rt.policy) {
             return Ok(());
         }
@@ -13865,6 +13870,11 @@ impl App {
             self.draw_classic_doc(f, area, lines, live);
             return;
         }
+        if let Some(live) = upload_consent::lines(area.width, area.height) {
+            let lines = self.chat_lines(area.width);
+            self.draw_classic_doc(f, area, lines, live);
+            return;
+        }
         if let Some(live) = network_ask::lines(area.width, area.height, &self.theme) {
             let lines = self.chat_lines(area.width);
             self.draw_classic_doc(f, area, lines, live);
@@ -14574,6 +14584,8 @@ impl App {
         let mut settings_drawn = false;
         let mut btw_drawn = false;
         let panel_lines = if let Some(lines) = managed_consent::session_lines(area.width, area.height, &self.theme) {
+            Some(lines)
+        } else if let Some(lines) = upload_consent::lines(area.width, area.height) {
             Some(lines)
         } else if let Some(lines) = self.mod_dialog_lines(area.width, area.height) {
             Some(lines)
@@ -28753,6 +28765,7 @@ pub async fn run(opts: InteractiveOptions) -> Result<()> {
         app.input.insert_str(&typed_ahead);
     }
     let _consent_surface = managed_consent::SessionSurface::mount();
+    let _upload_consent = upload_consent::Mount::new();
     let _network_asks = network_ask::Mount::new();
     let mut terminal_cleanup = TerminalCleanup(true);
     term_query::probe();

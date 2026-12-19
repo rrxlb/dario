@@ -232,6 +232,7 @@ pub async fn upload_history(cse: &str, events: Vec<Value>) -> Result<usize, Stri
             payload["historical"] = json!(true);
             json!({"payload": payload, "historical": true})
         }).collect::<Vec<_>>()});
+        crate::privacy::json(&url, crate::privacy::Purpose::Cloud, &body).await?;
         let mut failures = 0;
         loop {
             match repl::signed_post_timeout(&url, &body, Duration::from_secs(60)).await {

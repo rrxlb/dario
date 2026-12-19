@@ -163,6 +163,7 @@ mod terminal_io;
 mod ultraplan;
 mod usage_limits;
 mod spend_tags;
+mod privacy;
 mod privacy_checkup;
 mod host_notes;
 mod hooks_engine_form;
@@ -2289,6 +2290,7 @@ fn check_unknown_options(args: &[String]) -> Option<String> {
 
 fn main() {
     execution_policy::initialize();
+    privacy::initialize();
     argv::take_claimed();
     // OSC 7577: the terminal's resume token leaves the environment while
     // the process has one thread, so nothing it starts in any mode (shells,
@@ -2327,6 +2329,9 @@ fn main() {
     }
     startup_guards::profile_checkpoint("cli_entry");
     let args: Vec<String> = argv_fast::effective_args().to_vec();
+    if let Some(code) = privacy::command(&args) {
+        std::process::exit(code);
+    }
     // A lone version request, the gh shim and the computer-use helper are
     // answered before the working directory is looked at.
     if let Some(code) = argv_fast::entry_early(&args) {
@@ -5733,11 +5738,11 @@ async fn real_main(mut cli: Cli, #[cfg(unix)] probe: Option<code_mode::startup::
         api_key: rt.api.api_key(),
     };
     crate::fast_mode::start(&model, is_print);
-    if !cli.bare {
+    if privacy::background() && !cli.bare {
         let session = startup_session.clone();
         tokio::spawn(async move { crate::fast_mode::prefetch(&session).await });
     }
-    let connectors = (!cli.bare && rt.api.has_auth()).then(|| {
+    let connectors = (privacy::background() && !cli.bare && rt.api.has_auth()).then(|| {
         let session = startup_session.clone();
         tokio::spawn(async move { startup_fetch::claude_ai_connectors(&session).await })
     });

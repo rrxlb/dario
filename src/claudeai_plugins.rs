@@ -1184,6 +1184,9 @@ pub(crate) fn fetch_plugin(source: &Value, temp: &Path) -> Result<(PathBuf, Stri
 }
 
 pub async fn sync_marketplaces() {
+    if !crate::privacy::plugin_sync() {
+        return;
+    }
     use crate::plugin_market::managed_sync;
 
     // Publish the running pass before anyone can wait on it. The cloud

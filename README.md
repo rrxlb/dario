@@ -112,6 +112,35 @@ try {
 }
 ```
 
+## Privacy and network activity
+
+Ordinary model calls still send your prompt and the context needed to answer it to the configured provider. Check the local policy and recent activity without signing in.
+
+| Command | What it shows |
+| --- | --- |
+| `dario security status` | Execution mode, optional upload policy and startup preferences |
+| `dario security audit-log` | Local decisions as JSON Lines, oldest first |
+| `dario security network` | Allowed and refused operations by host and approximate approved payload sizes |
+| `dario security diagnose` | Status, readable audit record count and the platform's native sandbox backend |
+
+### Optional uploads
+
+Before sending feedback, repository bundles, cloud session content, published artifact data or file attachments, Dario checks the destination and scans for recognizable credentials. The approval prompt shows the host, scope, size and scan result. Type `send` and press Enter to proceed. Press Escape in the interactive UI to decline. An unanswered UI prompt expires after two minutes. Without an interactive terminal, optional uploads are refused.
+
+- The upload policy permits HTTPS to `api.anthropic.com`. Remote Control workers also support the approved Anthropic staging host. A worker approval covers future updates for that connection. Updates are still scanned and the worker stops if a check fails.
+- Repository scans inspect the actual Git pack in a temporary repository without a checkout. The count represents distinct file contents across history. A removed credential can still be present in a previous commit. An incomplete scan, more than 500,000 objects or more than 128 MiB of expanded inspection output blocks the upload.
+- File attachments are limited to 30 MiB so Dario can inspect and reuse the same bytes for retries. Review binary files, images and archives yourself. Pattern matching can miss secrets and can flag harmless examples.
+
+### Local audit log
+
+The active profile stores `network-audit.jsonl` (normally `~/.dario/network-audit.jsonl`). The file restarts at 1 MiB. Entries contain a Unix timestamp in seconds, hostname, purpose, approximate KiB, decision and an authentication indicator. Headers, paths, query strings, request bodies and file names are excluded. A failed audit write blocks optional uploads.
+
+The log covers the model request path, WebFetch, remote MCP connection decisions and the optional uploads listed above. Counts represent decisions. A retry can reuse an approval, and an approved request can still fail. Child-process network traffic and unrelated system activity are outside its scope. Treat the hostname history as private.
+
+### Background traffic
+
+Optional startup fetches, automatic plugin marketplace updates and skill synchronization are off by default. For a single launch, set `DARIO_BACKGROUND_FETCH=1` for optional discovery, changelog and account refreshes or `DARIO_PLUGIN_SYNC=1` for plugin and skill synchronization. Set these variables in a trusted launch environment. `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` takes precedence over both. Authentication, policy checks and provider operations can still require network access.
+
 ## What is included
 
 - Interactive and fullscreen terminal UI, prompt history search, `/diff`, `/compact`, `/rewind`, `/agents`, `/workflows`, `/mcp`, `/plugin`, `/schedule`, `/config`, and screen-reader mode.
@@ -165,7 +194,7 @@ Peak RSS during live Computer Use sessions sits around 98 to 113 MiB, compared t
 
 ## Testing
 
-Run these checks from the repository root with Bash or Git Bash. The installer test uses a temporary directory and leaves your PATH alone. On Windows it requires PowerShell 7 (`pwsh.exe`). The security regression suite uses a temporary profile. It covers launch policy, workspace boundaries, plugin and MCP approvals, credential routing, storage failures, redirects, SDK log redaction and release verification.
+Run these checks from the repository root with Bash or Git Bash. The installer test uses a temporary directory and leaves your PATH alone. On Windows it requires PowerShell 7 (`pwsh.exe`). The security regression suite uses a temporary profile. It covers upload consent, Git history scanning, audit log privacy, launch policy, workspace boundaries, plugin and MCP approvals, credential routing, storage failures, redirects, SDK log redaction and release verification.
 
 ```sh
 bash scripts/test-install.sh

@@ -80,6 +80,10 @@ async fn attempt_http(api: &crate::api::ApiClient, report: &Report, cancel: &Ato
     if cancel.load(Ordering::SeqCst) { return Attempt::Cancelled; }
     let body = request_body(report, session_id);
     if body.len() > MAX_BODY { return failure(Some("payload_too_large_precheck"), None, true); }
+    if let Err(reason) = crate::privacy::json(api.base_url(), crate::privacy::Purpose::Feedback, &report.payload).await {
+        return failure(Some(reason), None, false);
+    }
+    if cancel.load(Ordering::SeqCst) { return Attempt::Cancelled; }
     let request = api.feedback_request(body);
     tokio::pin!(request);
     let response = loop {

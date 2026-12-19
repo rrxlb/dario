@@ -476,7 +476,9 @@ impl Viewer {
             .timeout(Duration::from_secs(30))
             .body(body.to_string());
         tokio::spawn(async move {
-            let _ = request.send().await;
+            if crate::privacy::json(API, crate::privacy::Purpose::Cloud, &body).await.is_ok() {
+                let _ = request.send().await;
+            }
         });
     }
 

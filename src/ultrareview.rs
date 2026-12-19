@@ -1474,6 +1474,7 @@ fn files_headers(builder: reqwest::RequestBuilder, token: &str) -> reqwest::Requ
 }
 
 pub(crate) async fn upload_bundle(token: &str, bundle: Vec<u8>) -> Result<String, String> {
+    let bundle = crate::privacy::repository(API, bundle).await?;
     let boundary = format!("----FormBoundary{}", uuid::Uuid::new_v4());
     let mut body: Vec<u8> = Vec::with_capacity(bundle.len() + 512);
     body.extend_from_slice(
@@ -1556,6 +1557,7 @@ async fn create_session(token: &str, org: &str, title: &str, events: Vec<Value>,
         "environment_id": ENVIRONMENT_ID,
         "tags": ["ultrareview"],
     });
+    crate::privacy::json(API, crate::privacy::Purpose::Cloud, &body).await?;
     let response = headers(cloud::http_client().post(format!("{API}/v1/sessions")), token)
         .header("anthropic-beta", "ccr-byoc-2025-07-29")
         .header("x-organization-uuid", org)

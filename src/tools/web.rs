@@ -793,6 +793,7 @@ pub async fn execute(rt: Arc<Runtime>, input: Value) -> ToolOutput {
     }
     let Ok(parsed) = reqwest::Url::parse(&url) else { return ToolOutput::err("Invalid URL") };
     if let Err(reason) = crate::execution_policy::check_url(&parsed) {
+        crate::privacy::observe(&parsed, crate::privacy::Purpose::WebFetch, 0, false, false);
         return ToolOutput::err(reason);
     }
     let host = parsed.host_str().unwrap_or_default().to_string();
@@ -971,9 +972,11 @@ async fn fetch_within(client: &reqwest::Client, url: &str, mut watch: Watch) -> 
             return Err(ToolOutput::err(format!("Too many redirects (exceeded {MAX_REDIRECTS})")));
         }
         if let Err(reason) = crate::execution_policy::check_url(&current_url) {
+            crate::privacy::observe(&current_url, crate::privacy::Purpose::WebFetch, 0, false, false);
             return Err(ToolOutput::err(reason));
         }
         watch.begin_request();
+        crate::privacy::observe(&current_url, crate::privacy::Purpose::WebFetch, 0, true, false);
         let request = client.get(current_url.clone()).header(reqwest::header::ACCEPT, "text/markdown, text/html, */*");
         let resp = match watch.run(request.send()).await {
             Err(stall) => return Err(watch.refusal(stall)),

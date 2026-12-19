@@ -409,6 +409,7 @@ pub async fn launch(arg: &str, seed_plan: Option<&str>, prompt_id: &str, cwd: &P
         "session_context": context,
         "environment_id": environment,
     });
+    crate::privacy::json(API, crate::privacy::Purpose::Cloud, &body).await.map_err(failed)?;
     let response = request(crate::cloud::http_client().post(format!("{API}/v1/sessions")), &token)
         .header("anthropic-beta", "ccr-byoc-2025-07-29")
         .header("x-organization-uuid", &org)

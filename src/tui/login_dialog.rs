@@ -817,7 +817,7 @@ impl App {
             let session_id = self.session_id.clone();
             let signed_in = self.rt.api.has_auth();
             tokio::spawn(async move {
-                let list = if signed_in { crate::startup_fetch::claude_ai_connectors(&session).await } else { Vec::new() };
+                let list = if signed_in && crate::privacy::background() { crate::startup_fetch::claude_ai_connectors(&session).await } else { Vec::new() };
                 crate::mcp::remount_claudeai_connectors(list, &session_id).await;
             });
         }
