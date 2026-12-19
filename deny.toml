@@ -1,0 +1,14 @@
+# RustSec advisories are enforced separately by cargo audit.
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+deny = [
+    { crate = "url:<2.5.9", reason = "RUSTSEC-2026-0592" },
+    { crate = "lru:<0.18.2", reason = "RUSTSEC-2026-0253" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

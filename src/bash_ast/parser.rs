@@ -4148,6 +4148,11 @@ impl P {
             while t < self.len {
                 let l = self.chars[t];
                 if l == '\\' {
+                    // A dangling escape has no second character. Reject it
+                    // before either recovery path advances past the EOF offset.
+                    if t + 1 == self.len {
+                        return Err(Abort);
+                    }
                     let b = self.at(t + 1);
                     if matches!(b, '`' | '$' | '\\' | '"' | '\n') {
                         d = true;

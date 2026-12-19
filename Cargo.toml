@@ -15,9 +15,9 @@ fancy-regex = "=0.16.2"
 base64 = "0.22"
 boa_engine = { version = "=0.22.0", default-features = false, features = ["float16", "xsum"] }
 # Bun's stringWidth and the ICU grapheme clusters, shared with the vendored ratatui.
-bun-width = { path = "vendor/bun-width" }
+bun-width = { path = "vendor/bun-width", version = "=0.1.0" }
 # The search tools the reference embeds: bfs, ugrep and ripgrep (`embedded_search`).
-claude-embedded-search = { path = "vendor/embedded-search" }
+claude-embedded-search = { path = "vendor/embedded-search", version = "=0.1.0" }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.5", features = ["derive", "string"] }
 # Palette PNGs for image input (`.png({ palette: true })`); already in the lock through image's GIF codec.

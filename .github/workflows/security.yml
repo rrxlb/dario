@@ -1,0 +1,106 @@
+name: Security
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    name: Dependencies, secrets and Rust source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install pinned scanners
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/scanners"
+          mkdir -p "$tools"
+          install_scanner() {
+            local url=$1 digest=$2 member=$3 archive="$RUNNER_TEMP/download.tar.gz"
+            curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 "$url" -o "$archive"
+            printf '%s  %s\n' "$digest" "$archive" | sha256sum --check -
+            tar -xOzf "$archive" "$member" > "$tools/${member##*/}"
+            chmod 755 "$tools/${member##*/}"
+          }
+          install_scanner \
+            https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz \
+            b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59 \
+            cargo-audit-x86_64-unknown-linux-gnu-v0.23.0/cargo-audit
+          install_scanner \
+            https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz \
+            9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f \
+            cargo-deny-0.20.2-x86_64-unknown-linux-musl/cargo-deny
+          install_scanner \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
+            551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb \
+            gitleaks
+          echo "$tools" >> "$GITHUB_PATH"
+          python3 -m venv "$RUNNER_TEMP/semgrep"
+          "$RUNNER_TEMP/semgrep/bin/pip" install --disable-pip-version-check --quiet semgrep==1.190.0
+          echo "$RUNNER_TEMP/semgrep/bin" >> "$GITHUB_PATH"
+      - name: Verify detection on synthetic samples
+        run: python3 -B tests/security/scanners.py
+      - name: Scan Git history with secret redaction
+        if: ${{ !cancelled() }}
+        run: gitleaks git . --redact=100 --no-banner
+      - name: Check RustSec vulnerabilities and unsound dependencies
+        if: ${{ !cancelled() }}
+        run: cargo audit --deny unsound
+      - name: Check dependency versions and sources
+        if: ${{ !cancelled() }}
+        run: cargo deny --locked check bans sources
+      - name: Check TLS, credential redirects and logging
+        if: ${{ !cancelled() }}
+        run: >-
+          semgrep scan --config tests/security/semgrep.yml --metrics=off
+          --disable-version-check --error --strict --max-target-bytes=5000000 --jobs=2 src
+
+  regression:
+    name: Linux security tests and isolated HTTPS
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-build
+        with:
+          toolchain: '1.100.1'
+          target: x86_64-unknown-linux-gnu
+          components: clippy
+          cache-key: test
+      - name: Install the connection monitor
+        run: |
+          if ! command -v strace >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends strace
+          fi
+      - name: Clippy
+        # Each compiler front end needs most of the runner's memory.
+        run: |
+          cargo clippy --locked --release --bins
+          cargo clippy --locked --release --tests
+      - name: Exercise policy and transport with synthetic fixtures
+        env:
+          DARIO_TEST_ISOLATED: '1'
+          DARIO_FUZZ_SEED: ${{ github.run_id }}
+          DARIO_FUZZ_CASES: '8192'
+        run: bash scripts/test-security.sh --release

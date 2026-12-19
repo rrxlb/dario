@@ -381,7 +381,7 @@ version = "0.3.1"
 version = "0.13"
 
 [dependencies.lru]
-version = "0.16.4"
+version = "0.18.2"
 
 [dependencies.palette]
 version = "0.7.6"
@@ -410,6 +410,7 @@ optional = true
 
 [dependencies.bun-width]
 path = "../bun-width"
+version = "=0.1.0"
 
 [dev-dependencies.argh]
 version = "0.1.12"

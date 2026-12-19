@@ -17,6 +17,16 @@ if [[ ${1:-} == --run ]]; then
   export HOME="$sandbox" USERPROFILE="$sandbox"
   export CLAUDE_CONFIG_DIR="$sandbox/cfg" XDG_CONFIG_HOME="$sandbox/xdg"
 
+  # Only the dedicated Linux CI lane requests a fresh network namespace.
+  # Drop privileges before starting any repository code inside it.
+  if [[ ${DARIO_TEST_ISOLATED:-0} == 1 ]]; then
+    sudo -n unshare --net -- /bin/bash -ceu '
+      ip link set lo up
+      exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs \
+        /usr/bin/python3 -I -B "$3" "$4" --trace
+    ' bash "$(id -u)" "$(id -g)" "$PWD/tests/security/network.py" "$(realpath "$1")"
+  fi
+
   "$@"
   exit
 fi
@@ -25,6 +35,7 @@ fi
 cargo test --locked --bin claude "$@" \
   --config 'target."cfg(all())".runner=["bash","scripts/test-security.sh","--run"]' \
   -- --test-threads=1 \
+  api::security::properties:: \
   api::credential_origin:: \
   api::custom_headers_tests:: \
   api::custom_headers_helper:: \

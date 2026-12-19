@@ -1,0 +1,38 @@
+rules:
+  - id: dario-transport-verification
+    message: Keep certificate and hostname checks enabled for every client.
+    languages: [rust]
+    severity: ERROR
+    pattern-either:
+      - pattern: $CLIENT.danger_accept_invalid_certs(true)
+      - pattern: $CLIENT.danger_accept_invalid_hostnames(true)
+      - pattern: $CLIENT.use_insecure_rustls_verifier(...)
+  - id: dario-credential-redirects
+    message: Credential clients must reject automatic redirects.
+    languages: [rust]
+    severity: ERROR
+    paths:
+      include:
+        - "**/api.rs"
+        - "**/api/**/*.rs"
+        - "**/oauth.rs"
+        - "**/oauth/**/*.rs"
+        - "**/onboarding/provider.rs"
+        - "**/release_verify.rs"
+    pattern-either:
+      - pattern: $CLIENT.redirect(reqwest::redirect::Policy::limited(...))
+      - pattern: $CLIENT.redirect(reqwest::redirect::Policy::default())
+      - pattern: $CLIENT.redirect(Policy::limited(...))
+      - pattern: $CLIENT.redirect(Policy::default())
+  - id: dario-secret-logging
+    message: Log a redacted summary instead of raw credential values.
+    languages: [rust]
+    severity: ERROR
+    patterns:
+      - pattern-either:
+          - pattern: println!(..., $SECRET, ...)
+          - pattern: eprintln!(..., $SECRET, ...)
+          - pattern: dbg!($SECRET)
+      - metavariable-regex:
+          metavariable: $SECRET
+          regex: '^(?:api_key|access_token|refresh_token|authorization|private_key|client_secret)$'

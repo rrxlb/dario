@@ -18,13 +18,13 @@ doctest = false
 test = false
 
 [dependencies]
-ripgrep = { path = "../ripgrep-14.1.1" }
+ripgrep = { path = "../ripgrep-14.1.1", version = "=14.1.1" }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 libc = "0.2"
 
 [target.'cfg(any(target_os = "macos", target_os = "linux", target_env = "msvc"))'.dependencies]
-pcre2-sys = { path = "../pcre2-sys-0.2.9" }
+pcre2-sys = { path = "../pcre2-sys-0.2.9", version = "=0.2.9" }
 zstd-sys = { version = "2", default-features = false }
 
 [build-dependencies]

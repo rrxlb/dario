@@ -10356,11 +10356,17 @@ mod recovery_tests {
     }
 }
 
+// Keep the security harness in the binary's test crate so it exercises
+// the same private request path as the CLI without exporting test hooks.
+#[cfg(test)]
+#[path = "../tests/security/mod.rs"]
+mod security;
+
 #[cfg(test)]
 mod custom_headers_tests {
     use super::*;
 
-    fn client(lane: Lane) -> ApiClient {
+    pub(super) fn client(lane: Lane) -> ApiClient {
         ApiClient {
             http: reqwest::Client::new(),
             base_url: "http://127.0.0.1".into(),
