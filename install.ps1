@@ -4,17 +4,15 @@
 #   .\install.ps1 -Local .\target\release\claude.exe -NoAliasClaude
 #
 # Parameters (or env vars):
-#   -Version <tag>      Release tag to install (default: latest; env: DARIO_VERSION)
 #   -Dir <path>         Install directory (default: $env:LOCALAPPDATA\dario\bin; env: DARIO_INSTALL_DIR)
 #   -AliasClaude        Also launch dario when running 'claude' without prompting (env: DARIO_ALIAS_CLAUDE=1)
 #   -NoAliasClaude      Install 'dario' only; skip the 'claude' prompt (env: DARIO_ALIAS_CLAUDE=0)
-#   -Local <path>       Install from a local .exe instead of downloading
+#   -Local <path>       Install a trusted local .exe (required unless uninstalling)
 #   -NoPathUpdate       Leave the user and process PATH unchanged
 #   -Uninstall          Remove dario and restore any backed-up claude.exe
 
 [CmdletBinding()]
 param(
-  [string]$Version = $(if ($env:DARIO_VERSION) { $env:DARIO_VERSION } else { "latest" }),
   [string]$Dir = $(if ($env:DARIO_INSTALL_DIR) { $env:DARIO_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "dario\bin" }),
   [switch]$AliasClaude,
   [switch]$NoAliasClaude,
@@ -26,7 +24,6 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$Repo = if ($env:DARIO_REPO) { $env:DARIO_REPO } else { "rrxlb/dario" }
 $BinName = "dario.exe"
 $AliasName = "claude.exe"
 $BackupName = "claude.claude-code.bak.exe"
@@ -55,6 +52,10 @@ if ($Uninstall) {
   return
 }
 
+if (-not $Local) { throw "Remote installation is disabled. Build from source and use -Local <binary>." }
+$Source = Get-Item -LiteralPath $Local -ErrorAction Stop
+if ($Source -isnot [System.IO.FileInfo] -or $Source.Length -eq 0) { throw "Local binary missing or empty: $Local" }
+
 New-Item -ItemType Directory -Force -Path $Dir | Out-Null
 $Stage = Join-Path $Dir (".dario.tmp." + [Guid]::NewGuid().ToString("N") + ".exe")
 
@@ -67,59 +68,13 @@ function Install-StagedBinary {
   }
 }
 
-if ($Local) {
-  if (-not (Test-Path -LiteralPath $Local -PathType Leaf)) { throw "Local binary not found: $Local" }
-  try {
-    [System.IO.File]::Copy((Get-Item -LiteralPath $Local).FullName, $Stage)
-    Install-StagedBinary
-  } finally {
-    [System.IO.File]::Delete($Stage)
-  }
-  Write-Host "Installed dario from $Local -> $Dest"
-} else {
-  $Arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
-  $Platform = switch ($Arch) {
-    "arm64" { "win32-arm64" }
-    "x64"   { "win32-x64" }
-    default { throw "Unsupported Windows architecture: $Arch" }
-  }
-  $Asset = "claude-$Platform.exe"
-  $BaseUrl = if ($Version -eq "latest") {
-    "https://github.com/$Repo/releases/latest/download"
-  } else {
-    $Tag = if ($Version.StartsWith("v")) { $Version } else { "v$Version" }
-    "https://github.com/$Repo/releases/download/$Tag"
-  }
-
-  Write-Host "Installing dario ($Platform, $Version) -> $Dest"
-  $TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("dario-install-" + [Guid]::NewGuid().ToString("N"))
-  New-Item -ItemType Directory -Force -Path $TmpDir | Out-Null
-  try {
-    $SumsPath = Join-Path $TmpDir "SHA256SUMS"
-    Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/SHA256SUMS" -OutFile $SumsPath
-    $Expected = $null
-    foreach ($Line in Get-Content $SumsPath) {
-      if ($Line -match '^([0-9a-fA-F]{64})\s+(.+)$' -and $Matches[2].Trim() -eq $Asset) {
-        $Expected = $Matches[1].ToLowerInvariant()
-        break
-      }
-    }
-    if (-not $Expected) { throw "No checksum for $Asset in SHA256SUMS" }
-
-    $DlPath = Join-Path $TmpDir $Asset
-    Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/$Asset" -OutFile $DlPath
-    $Actual = (Get-FileHash -Algorithm SHA256 -Path $DlPath).Hash.ToLowerInvariant()
-    if ($Actual -ne $Expected) {
-      throw "Checksum mismatch for $Asset (expected $Expected, got $Actual)"
-    }
-    [System.IO.File]::Copy($DlPath, $Stage)
-    Install-StagedBinary
-    Write-Host "Installed dario -> $Dest (sha256 verified)"
-  } finally {
-    [System.IO.File]::Delete($Stage)
-    Remove-Item -LiteralPath $TmpDir -Recurse -Force -ErrorAction SilentlyContinue
-  }
+try {
+  [System.IO.File]::Copy($Source.FullName, $Stage)
+  Install-StagedBinary
+} finally {
+  [System.IO.File]::Delete($Stage)
 }
+Write-Host "Installed dario from $Local -> $Dest"
 
 # Ensure $Dir is in the user's PATH.
 $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")

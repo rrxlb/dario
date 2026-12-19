@@ -1,41 +1,28 @@
 name: Release
 
-# Builds dario for eight platforms (darwin/linux/win32 x arm64/x64 + musl),
-# lays them out for the native installer (<version>/<platform>/claude[.exe],
-# manifest.json, manifest.zst.json, optional .raw-sig.json sidecars), and
-# publishes a GitHub Release with SHA256SUMS. npm publishing is optional.
-
+# Manual only. Publish from a protected vX.Y.Z tag pointing at protected main.
+# A preview never gets signing secrets, write access or permission to publish.
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
     inputs:
-      tag:
-        description: Existing tag to release (e.g. v2.1.337). Leave empty to build and assemble without publishing.
-        type: string
-        default: ''
+      publish:
+        description: Publish the selected protected tag after release review
+        type: boolean
+        default: false
       allow_partial:
         description: Assemble from whichever targets built (never publishes).
         type: boolean
         default: false
-      reuse_run_id:
-        description: Workflow run ID whose completed build-* artifacts should be reused instead of rebuilding.
-        type: string
-        default: ''
       npm:
-        description: Also publish the npm packages (needs NPM_SCOPE plus NPM_TOKEN or trusted publishing).
+        description: Also publish the npm packages (needs NPM_SCOPE and trusted publishing).
         type: boolean
         default: false
-      npm_scope:
-        description: npm scope for this run, e.g. @yourname (overrides the NPM_SCOPE variable).
-        type: string
-        default: ''
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}-${{ inputs.tag }}
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -54,86 +41,60 @@ jobs:
     name: prepare
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
+      contents: read
       actions: read
     outputs:
-      ref: ${{ steps.meta.outputs.ref }}
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
-      cargo_version: ${{ steps.meta.outputs.cargo_version }}
-      prerelease: ${{ steps.meta.outputs.prerelease }}
       publish: ${{ steps.meta.outputs.publish }}
       commit: ${{ steps.meta.outputs.commit }}
       build_date: ${{ steps.meta.outputs.build_date }}
       matrix: ${{ steps.plan.outputs.matrix }}
-      has_builds: ${{ steps.plan.outputs.has_builds }}
       npm: ${{ steps.npm.outputs.npm }}
       npm_package: ${{ steps.npm.outputs.package }}
     steps:
-      - name: Resolve the ref to build
-        id: ref
-        env:
-          EVENT: ${{ github.event_name }}
-          INPUT_TAG: ${{ inputs.tag }}
-        run: |
-          set -euo pipefail
-          if [ "$EVENT" = push ]; then
-            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
-            echo "ref=$GITHUB_REF" >> "$GITHUB_OUTPUT"
-          elif [ -n "$INPUT_TAG" ]; then
-            case "$INPUT_TAG" in v*) ;; *) echo "::error::tag must start with v"; exit 1 ;; esac
-            echo "tag=$INPUT_TAG" >> "$GITHUB_OUTPUT"
-            echo "ref=refs/tags/$INPUT_TAG" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag=" >> "$GITHUB_OUTPUT"
-            echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-          fi
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ steps.ref.outputs.ref }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
-      # The release version is the tag without its `v`; it must be the crate
-      # version, optionally with a prerelease suffix (v2.1.337-rs.2).
-      - name: Read the version
+      - name: Validate the selected commit and release approvals
         id: meta
         env:
-          TAG: ${{ steps.ref.outputs.tag }}
-          REF: ${{ steps.ref.outputs.ref }}
-          ALLOW_PARTIAL: ${{ inputs.allow_partial || false }}
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ inputs.publish }}
+          ALLOW_PARTIAL: ${{ inputs.allow_partial }}
+          PROTECTED: ${{ github.ref_protected }}
         run: |
           set -euo pipefail
-          cargo_version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
-          if [ -n "$TAG" ]; then
-            version=${TAG#v}
-            case "$version" in
-              "$cargo_version") prerelease=false ;;
-              "$cargo_version"-*) prerelease=true ;;
-              *) echo "::error::tag $TAG does not match Cargo.toml version $cargo_version"; exit 1 ;;
-            esac
-            publish=$([ "$ALLOW_PARTIAL" = true ] && echo false || echo true)
-          else
-            version=$cargo_version prerelease=false publish=false
+          commit=$(git rev-parse HEAD)
+          [[ "$commit" = "$(git rev-parse "$GITHUB_SHA^{commit}")" ]]
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [ "$PUBLISH" = true ]; then
+            [[ "$GITHUB_REPOSITORY" = rrxlb/dario && "$PROTECTED" = true && "$ALLOW_PARTIAL" != true ]]
+            [[ "$GITHUB_REF" = "refs/tags/v$version" ]]
+            gh api "repos/$GITHUB_REPOSITORY/branches/main" |
+              jq -e --arg sha "$commit" '.protected == true and .commit.sha == $sha'
+            gh api "repos/$GITHUB_REPOSITORY/environments/release" |
+              jq -e 'any(.protection_rules[]; .type == "required_reviewers" and .prevent_self_review == true)'
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$commit&branch=main&per_page=1" |
+              jq -e --arg sha "$commit" '.workflow_runs[0] | .head_sha == $sha and .conclusion == "success"'
+            python3 -c 'from scripts.release.assemble import PUBLIC_KEY, pinned_hash; pinned_hash(PUBLIC_KEY)'
           fi
           {
-            echo "ref=$REF"
-            echo "tag=$TAG"
+            echo "commit=$commit"
+            echo "tag=v$version"
             echo "version=$version"
-            echo "cargo_version=$cargo_version"
-            echo "prerelease=$prerelease"
-            echo "publish=$publish"
-            echo "commit=$(git rev-parse HEAD)"
+            echo "publish=$PUBLISH"
             echo "build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           } >> "$GITHUB_OUTPUT"
 
       - name: Decide on npm
         id: npm
         env:
-          EVENT: ${{ github.event_name }}
-          REQUESTED: ${{ (github.event_name == 'push' && vars.NPM_PUBLISH == 'true') || inputs.npm == true }}
-          SCOPE: ${{ inputs.npm_scope || vars.NPM_SCOPE }}
-          HAS_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
+          REQUESTED: ${{ inputs.npm }}
+          SCOPE: ${{ vars.NPM_SCOPE }}
           TRUSTED: ${{ vars.NPM_TRUSTED_PUBLISHING == 'true' }}
           PUBLISH: ${{ steps.meta.outputs.publish }}
         run: |
@@ -142,76 +103,26 @@ jobs:
           if [ "$REQUESTED" != true ]; then
             note="npm: not requested."
           elif [ "$PUBLISH" != true ]; then
-            note="npm: skipped, this run does not publish a release (no tag, or allow_partial)."
-          elif ! printf '%s' "$SCOPE" | grep -Eq '^@[a-z0-9][a-z0-9._-]*$'; then
+            note="npm: skipped for an unsigned preview."
+          elif [[ ! "$SCOPE" =~ ^@[a-z0-9][a-z0-9._-]*$ ]]; then
             note="npm: skipped, NPM_SCOPE is unset or not an @scope."
           elif [ "$SCOPE" = "@anthropic-ai" ]; then
             echo "::error::refusing to publish under @anthropic-ai"; exit 1
-          elif [ "$HAS_TOKEN" != true ] && [ "$TRUSTED" != true ]; then
-            note="npm: skipped, neither an NPM_TOKEN secret nor NPM_TRUSTED_PUBLISHING=true."
+          elif [ "$TRUSTED" != true ]; then
+            note="npm: skipped, enable NPM_TRUSTED_PUBLISHING first."
           else
             npm=true package="$SCOPE/claude-rust"
             note="npm: publishing $package."
           fi
-          if [ "$REQUESTED" = true ] && [ "$npm" != true ]; then echo "::warning::$note"; fi
+          if [ "$REQUESTED" = true ] && [ "$npm" != true ]; then echo "::error::$note"; exit 1; fi
           echo "$note" >> "$GITHUB_STEP_SUMMARY"
           { echo "npm=$npm"; echo "package=$package"; } >> "$GITHUB_OUTPUT"
 
-      - name: Prepare draft release
-        if: steps.meta.outputs.publish == 'true'
-        env:
-          TAG: ${{ steps.meta.outputs.tag }}
-          VERSION: ${{ steps.meta.outputs.version }}
-          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          if ! gh release view "$TAG" > /dev/null 2>&1; then
-            flags=(--draft --verify-tag --title "Dario Code $VERSION" --notes "Building release artifacts for Dario Code $VERSION…")
-            if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
-            gh release create "$TAG" "${flags[@]}"
-          fi
-
-      - name: Plan build matrix and reuse completed artifacts
+      - name: Plan fresh builds for this run
         id: plan
-        env:
-          REUSE_RUN_ID: ${{ inputs.reuse_run_id }}
-          PUBLISH: ${{ steps.meta.outputs.publish }}
-          TAG: ${{ steps.meta.outputs.tag }}
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
         run: |
-          set -euo pipefail
-          reused_list=()
-          if [ -n "$REUSE_RUN_ID" ]; then
-            mkdir -p reused-stage/bin reused-stage/status reused-upload reused-tmp
-            names=$(gh api "repos/$GH_REPO/actions/runs/$REUSE_RUN_ID/artifacts?per_page=100" \
-              --jq '.artifacts[] | select(.expired == false and (.name | startswith("build-"))) | .name')
-            for name in $names; do
-              rm -rf "reused-tmp/$name"
-              gh run download "$REUSE_RUN_ID" -n "$name" -D "reused-tmp/$name"
-              cp -a "reused-tmp/$name/." reused-stage/
-            done
-            for dir in reused-stage/bin/*; do
-              [ -d "$dir" ] || continue
-              plat=$(basename "$dir")
-              bin_name=$([ "${plat#win32}" != "$plat" ] && echo claude.exe || echo claude)
-              suffix=$([ "$bin_name" = claude.exe ] && echo .exe || true)
-              if [ -f "$dir/$bin_name" ]; then
-                reused_list+=("$plat")
-                [ -z "$suffix" ] && chmod +x "$dir/$bin_name"
-                cp "$dir/$bin_name" "reused-upload/claude-${plat}${suffix}"
-              fi
-            done
-            if [ "$PUBLISH" = true ] && [ "${#reused_list[@]}" -gt 0 ] && [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ]; then
-              gh release upload "$TAG" reused-upload/* --clobber
-            fi
-          fi
-          reused_csv=$(IFS=,; echo "${reused_list[*]:-}")
-          python3 - "$reused_csv" >> "$GITHUB_OUTPUT" <<'PY'
-          import json, sys
-          reused = {p for p in sys.argv[1].split(",") if p}
+          python3 - >> "$GITHUB_OUTPUT" <<'PY'
+          import json
           all_targets = [
               {"platform": "darwin-arm64", "runner": "macos-latest", "target": "aarch64-apple-darwin"},
               {"platform": "darwin-x64", "runner": "macos-15-intel", "target": "x86_64-apple-darwin"},
@@ -222,30 +133,13 @@ jobs:
               {"platform": "win32-x64", "runner": "windows-latest", "target": "x86_64-pc-windows-msvc"},
               {"platform": "win32-arm64", "runner": "windows-11-arm", "target": "aarch64-pc-windows-msvc"},
           ]
-          missing = [t for t in all_targets if t["platform"] not in reused]
-          print("matrix=" + json.dumps({"include": missing}, separators=(",", ":")))
-          print("has_builds=" + ("true" if missing else "false"))
-          print("reused_any=" + ("true" if reused else "false"))
+          print("matrix=" + json.dumps({"include": all_targets}, separators=(",", ":")))
           PY
-          if [ "${#reused_list[@]}" -gt 0 ]; then
-            echo "Reused from run $REUSE_RUN_ID: ${reused_list[*]}" >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.plan.outputs.reused_any == 'true'
-        with:
-          name: build-reused
-          path: reused-stage
-          if-no-files-found: error
-          retention-days: 7
 
   build:
     name: build (${{ matrix.platform }})
     needs: prepare
-    if: ${{ needs.prepare.outputs.has_builds == 'true' }}
     runs-on: ${{ matrix.runner }}
-    permissions:
-      contents: write
     # A cold release build of the claude crate on a 2-core runner that pages
     # (see .github/actions/setup-build).
     timeout-minutes: 180
@@ -258,13 +152,11 @@ jobs:
       GLIBC: ${{ matrix.glibc }}
       ZIG: ${{ matrix.zig && 'true' || 'false' }}
       BIN_NAME: ${{ startsWith(matrix.platform, 'win32') && 'claude.exe' || 'claude' }}
-      HAS_MACOS_CERT: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
-      HAS_NOTARY_KEY: ${{ secrets.APPLE_API_KEY_P8 != '' }}
-      HAS_WINDOWS_CERT: ${{ secrets.WINDOWS_CERTIFICATE_PFX != '' }}
+      CLAUDE_RUST_RELEASES_URL: ${{ needs.prepare.outputs.publish == 'true' && 'https://github.com/rrxlb/dario/releases' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.prepare.outputs.ref }}
+          ref: ${{ needs.prepare.outputs.commit }}
           persist-credentials: false
 
       - uses: ./.github/actions/setup-build
@@ -286,7 +178,7 @@ jobs:
           else
             cargo build --locked --profile dist --bin claude --target "$TARGET"
           fi
-          mkdir -p "stage/bin/$PLATFORM" stage/status
+          mkdir -p "stage/bin/$PLATFORM"
           cp "target/$TARGET/dist/$BIN_NAME" "stage/bin/$PLATFORM/$BIN_NAME"
 
       - name: Check the Linux runtime floor
@@ -311,7 +203,7 @@ jobs:
       - name: Smoke test
         shell: bash
         env:
-          CARGO_VERSION: ${{ needs.prepare.outputs.cargo_version }}
+          CARGO_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
           sandbox="$RUNNER_TEMP/smoke-home"
@@ -321,13 +213,42 @@ jobs:
           echo "$out"
           case "$out" in *"$CARGO_VERSION"*) ;; *) echo "::error::--version does not report $CARGO_VERSION"; exit 1 ;; esac
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-${{ matrix.platform }}
+          path: stage
+          if-no-files-found: error
+          retention-days: 2
+
+  sign:
+    name: sign (${{ matrix.platform }})
+    needs: [prepare, build]
+    if: needs.prepare.outputs.publish == 'true'
+    environment: release
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      TARGET: ${{ matrix.target }}
+      BIN_NAME: ${{ startsWith(matrix.platform, 'win32') && 'claude.exe' || 'claude' }}
+    steps:
+      # No source checkout, build scripts or execution of downloaded binaries here.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-${{ matrix.platform }}
+          path: stage
+
       - name: Import the Developer ID certificate
-        if: runner.os == 'macOS' && env.HAS_MACOS_CERT == 'true'
+        if: runner.os == 'macOS'
         env:
           MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
         run: |
           set -euo pipefail
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/cert.p12"' EXIT
           keychain="$RUNNER_TEMP/signing.keychain-db"
           password=$(uuidgen)
           printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
@@ -349,10 +270,10 @@ jobs:
       # reference's JIT and library-validation entitlements serve Bun's
       # JavaScriptCore; a Rust binary needs none, so none are requested.
       - name: Codesign
-        if: runner.os == 'macOS' && env.HAS_MACOS_CERT == 'true'
+        if: runner.os == 'macOS'
         env:
           IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY || 'Developer ID Application' }}
-          IDENTIFIER: ${{ vars.MACOS_CODESIGN_IDENTIFIER || 'io.github.dario-codes.dario' }}
+          IDENTIFIER: ${{ vars.MACOS_CODESIGN_IDENTIFIER || 'io.github.rrxlb.dario' }}
         run: |
           set -euo pipefail
           bin="stage/bin/$PLATFORM/$BIN_NAME"
@@ -364,14 +285,16 @@ jobs:
       # A bare Mach-O cannot carry a stapled ticket; Gatekeeper looks the
       # notarization up online the first time the binary runs.
       - name: Notarize
-        if: runner.os == 'macOS' && env.HAS_MACOS_CERT == 'true' && env.HAS_NOTARY_KEY == 'true'
+        if: runner.os == 'macOS'
         env:
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
         run: |
           set -euo pipefail
+          umask 077
           key="$RUNNER_TEMP/notary.p8"
+          trap 'rm -f "$key"' EXIT
           printf '%s\n' "$APPLE_API_KEY_P8" > "$key"
           zip="$RUNNER_TEMP/claude-$PLATFORM.zip"
           ditto -c -k --keepParent "stage/bin/$PLATFORM/$BIN_NAME" "$zip"
@@ -388,7 +311,7 @@ jobs:
         run: security delete-keychain "$KEYCHAIN" || true
 
       - name: Authenticode sign
-        if: runner.os == 'Windows' && env.HAS_WINDOWS_CERT == 'true'
+        if: runner.os == 'Windows'
         shell: pwsh
         env:
           WINDOWS_CERTIFICATE_PFX: ${{ secrets.WINDOWS_CERTIFICATE_PFX }}
@@ -418,15 +341,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          mkdir -p stage/status
           case "$RUNNER_OS" in
-            macOS)
-              if [ "$HAS_MACOS_CERT" != true ]; then state="unsigned (no MACOS_CERTIFICATE_P12 secret)"
-              elif [ "$HAS_NOTARY_KEY" != true ]; then state="Developer ID signed, not notarized (no APPLE_API_KEY_P8 secret)"
-              else state="Developer ID signed and notarized"; fi ;;
-            Windows)
-              if [ "$HAS_WINDOWS_CERT" = true ]; then state="Authenticode signed"
-              else state="unsigned (no WINDOWS_CERTIFICATE_PFX secret)"; fi ;;
-            *) state="not code-signed (Linux)" ;;
+            macOS) state="Developer ID signed and notarized" ;;
+            Windows) state="Authenticode signed" ;;
+            Linux) state="Signed via the release manifest" ;;
+            *) exit 1 ;;
           esac
           jq -n --arg platform "$PLATFORM" --arg target "$TARGET" --arg signing "$state" \
             '{platform: $platform, target: $target, signing: $signing}' > "stage/status/$PLATFORM.json"
@@ -434,87 +354,72 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: build-${{ matrix.platform }}
+          name: signed-${{ matrix.platform }}
           path: stage
           if-no-files-found: error
           retention-days: 7
 
-      - name: Upload binary to draft release
-        if: ${{ needs.prepare.outputs.publish == 'true' }}
-        shell: bash
-        env:
-          TAG: ${{ needs.prepare.outputs.tag }}
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != true ]; then
-            echo "Release $TAG is already published; skipping incremental upload so manifest.json stays in sync."
-            exit 0
-          fi
-          suffix=$([ "${BIN_NAME##*.}" = exe ] && echo .exe || true)
-          asset="$RUNNER_TEMP/claude-${PLATFORM}${suffix}"
-          cp "stage/bin/$PLATFORM/$BIN_NAME" "$asset"
-          gh release upload "$TAG" "$asset" --clobber
-          rm -f "$asset"
-
   assemble:
     name: assemble
-    needs: [prepare, build]
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped' || inputs.allow_partial) }}
+    needs: [prepare, build, sign]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      ((inputs.publish && needs.build.result == 'success' && needs.sign.result == 'success') ||
+      (!inputs.publish && (inputs.allow_partial || needs.build.result == 'success')))
     runs-on: ubuntu-24.04
+    environment: ${{ inputs.publish && 'release' || 'preview' }}
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
-      HAS_MANIFEST_KEY: ${{ secrets.MANIFEST_SIGNING_KEY != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.prepare.outputs.ref }}
+          ref: ${{ needs.prepare.outputs.commit }}
           persist-credentials: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: build-*
+          pattern: ${{ inputs.publish && 'signed-*' || 'unsigned-*' }}
           merge-multiple: true
           path: dist
 
-      - name: Write the manifest signing key
-        if: env.HAS_MANIFEST_KEY == 'true'
-        env:
-          MANIFEST_SIGNING_KEY: ${{ secrets.MANIFEST_SIGNING_KEY }}
-        run: |
-          set -euo pipefail
-          umask 077
-          printf '%s\n' "$MANIFEST_SIGNING_KEY" > "$RUNNER_TEMP/manifest-key.pem"
-          echo "MANIFEST_SIGNING_KEY_FILE=$RUNNER_TEMP/manifest-key.pem" >> "$GITHUB_ENV"
-
-      - name: Assemble manifests, bucket layout and release assets
+      - name: Assemble and verify release assets
         env:
           COMMIT: ${{ needs.prepare.outputs.commit }}
           BUILD_DATE: ${{ needs.prepare.outputs.build_date }}
-          ALLOW_PARTIAL: ${{ inputs.allow_partial || false }}
-          ENFORCEMENT: ${{ vars.MANIFEST_SIGNATURE_ENFORCEMENT || 'flag' }}
+          ALLOW_PARTIAL: ${{ inputs.allow_partial }}
+          PUBLISH: ${{ inputs.publish }}
+          MANIFEST_SIGNING_KEY: ${{ inputs.publish && secrets.MANIFEST_SIGNING_KEY || '' }}
         run: |
           set -euo pipefail
-          command -v zstd > /dev/null || { sudo apt-get update -q && sudo apt-get install -y -q zstd; }
-          args=(--dist dist/bin --out out --version "$VERSION" --commit "$COMMIT" --build-date "$BUILD_DATE" --enforcement "$ENFORCEMENT")
-          if [ "$ALLOW_PARTIAL" = true ]; then args+=(--allow-partial); fi
+          args=(--dist dist/bin --out out --version "$VERSION" --commit "$COMMIT" --build-date "$BUILD_DATE")
+          if [ "$PUBLISH" = true ]; then
+            : "${MANIFEST_SIGNING_KEY:?Missing release signing key}"
+            umask 077
+            export MANIFEST_SIGNING_KEY_FILE="$RUNNER_TEMP/manifest-key.pem"
+            trap 'rm -f "$MANIFEST_SIGNING_KEY_FILE"' EXIT
+            printf '%s\n' "$MANIFEST_SIGNING_KEY" > "$MANIFEST_SIGNING_KEY_FILE"
+            unset MANIFEST_SIGNING_KEY
+          else
+            args+=(--preview)
+            if [ "$ALLOW_PARTIAL" = true ]; then args+=(--allow-partial); fi
+          fi
           if [ -f scripts/release/sdk-compat.json ]; then args+=(--sdk-compat scripts/release/sdk-compat.json); fi
           python3 scripts/release/assemble.py "${args[@]}"
-
-      - name: Remove the manifest signing key
-        if: always()
-        run: rm -f "$RUNNER_TEMP/manifest-key.pem"
+          if [ "$PUBLISH" = true ]; then
+            python3 scripts/release/verify.py out/assets "$VERSION" "$COMMIT"
+          fi
 
       - name: Summarize
         run: |
           set -euo pipefail
           {
-            sed 's/^### claude-rust /### Dario Code /' out/summary.md
+            cat out/summary.md
             echo
             echo "| Platform | Signing |"
             echo "| --- | --- |"
-            jq -r '"| `\(.platform)` | \(.signing) |"' dist/status/*.json
+            if [ -d dist/status ]; then
+              jq -r '"| `\(.platform)` | \(.signing) |"' dist/status/*.json
+            fi
           } | tee out/notes.md >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -535,43 +440,42 @@ jobs:
 
   github-release:
     name: GitHub Release
-    needs: [prepare, build, assemble]
-    if: ${{ needs.prepare.outputs.publish == 'true' && (needs.build.result == 'success' || needs.build.result == 'skipped') && needs.assemble.result == 'success' }}
+    needs: [prepare, assemble]
+    if: needs.prepare.outputs.publish == 'true'
+    environment: release
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     env:
       TAG: ${{ needs.prepare.outputs.tag }}
       VERSION: ${{ needs.prepare.outputs.version }}
-      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
+      COMMIT: ${{ needs.prepare.outputs.commit }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-assets
           path: release
 
-      - name: Publish the release
+      - name: Verify downloaded assets before publication
+        run: python3 scripts/release/verify.py release/assets "$VERSION" "$COMMIT"
+
+      - name: Publish a new release without replacing existing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          cd release
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" assets/* --clobber
-            edit_flags=(--draft=false --title "Dario Code $VERSION" --notes-file notes.md)
-            if [ "$PRERELEASE" = true ]; then edit_flags+=(--prerelease); else edit_flags+=(--prerelease=false); fi
-            gh release edit "$TAG" "${edit_flags[@]}"
-          else
-            flags=(--verify-tag --title "Dario Code $VERSION" --notes-file notes.md --generate-notes)
-            if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
-            gh release create "$TAG" "${flags[@]}" assets/*
-          fi
-          echo "Release: $GITHUB_SERVER_URL/$GH_REPO/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$COMMIT" ]]
+          gh release create "$TAG" --verify-tag --title "Dario Code $VERSION" --notes-file release/notes.md release/assets/*
 
   npm:
     name: npm
-    needs: [prepare, build, assemble]
-    if: ${{ needs.prepare.outputs.npm == 'true' && (needs.build.result == 'success' || needs.build.result == 'skipped') && needs.assemble.result == 'success' }}
+    needs: [prepare, github-release]
+    if: needs.prepare.outputs.npm == 'true'
+    environment: release
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -579,37 +483,47 @@ jobs:
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       PACKAGE: ${{ needs.prepare.outputs.npm_package }}
-      DIST_TAG: ${{ needs.prepare.outputs.prerelease == 'true' && 'next' || 'latest' }}
+      DIST_TAG: latest
       # npm provenance needs a public source repository.
       PROVENANCE: ${{ github.event.repository.private == false }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.prepare.outputs.ref }}
+          ref: ${{ needs.prepare.outputs.commit }}
           persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
+          package-manager-cache: false
           registry-url: https://registry.npmjs.org
-
-      # Trusted publishing needs npm 11.5.1 or later.
-      - name: Update npm
-        run: npm install -g npm@11
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: bucket-${{ needs.prepare.outputs.version }}
-          path: bucket
+          name: release-assets
+          path: release
 
-      - name: Stamp the packages
-        run: python3 scripts/release/npm/build.py --package "$PACKAGE" --version "$VERSION" --dist "bucket/$VERSION" --out npm-out
+      - name: Verify signed binaries before stamping packages
+        env:
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+        run: |
+          set -euo pipefail
+          python3 scripts/release/verify.py release/assets "$VERSION" "$COMMIT"
+          for file in release/assets/claude-*; do
+            [[ "$file" != *.zst ]] || continue
+            platform=${file#release/assets/claude-}
+            platform=${platform%.exe}
+            mkdir -p "dist/$platform"
+            binary=claude
+            if [[ "$file" == *.exe ]]; then binary=claude.exe; fi
+            cp "$file" "dist/$platform/$binary"
+          done
+          python3 scripts/release/npm/build.py --package "$PACKAGE" --version "$VERSION" --dist dist --out npm-out
 
       # Platform packages first, so the wrapper never points at a missing
       # version. Versions already on the registry (a re-run) are skipped.
       - name: Publish
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           AUTHORIZED: '1'
         run: |
           set -euo pipefail
@@ -621,6 +535,6 @@ jobs:
             fi
             flags=(--access public --tag "$DIST_TAG")
             if [ "$PROVENANCE" = true ]; then flags+=(--provenance); fi
-            (cd "npm-out/$dir" && npm publish "${flags[@]}")
+            (cd "npm-out/$dir" && npm publish --ignore-scripts "${flags[@]}")
             echo "Published \`$name@$VERSION\` ($DIST_TAG)" >> "$GITHUB_STEP_SUMMARY"
           done

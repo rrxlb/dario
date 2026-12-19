@@ -30,12 +30,13 @@ The manifests carry the keys of the published 2.1.337 manifests in the same
 order. The macOS `claude.app.tar.zst` bundle (`bundle` entry, 343278187) is
 Anthropic's app-bundle install path and is not produced.
 
-Signing: when `MANIFEST_SIGNING_KEY_FILE` names an RSA private key (PEM), each
+Signing: release builds require MANIFEST_SIGNING_KEY_FILE to match the pinned
+RSA public key. Only --preview may build unsigned artifacts. Each signed
 manifest gets a `.raw-sig.json` sidecar: RSASSA-PKCS1-v1_5 over SHA-512 of
 `b"claude-code-manifest-v1\\0" + manifest bytes`, with `publicKeySha256` the
 SHA-256 of the key's SPKI DER encoding.
 
-Requires Python 3.9+, `zstd` and (for signing) `openssl` on PATH.
+Requires Python 3.9+, zstd and OpenSSL 3 on PATH.
 """
 
 from __future__ import annotations
@@ -45,10 +46,12 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # Order of the published 2.1.337 manifest's `platforms` object.
@@ -66,7 +69,36 @@ PLATFORMS = [
 SIGNED_PREFIX = b"claude-code-manifest-v1\0"
 SIDECAR_SCHEMA = 1
 SIDECAR_ALGORITHM = "RSASSA-PKCS1-v1_5-SHA512"
-ENFORCEMENT_VALUES = ("flag", "always")
+PUBLIC_KEY = Path(__file__).with_name("manifest-public.pem")
+REPOSITORY = "rrxlb/dario"
+UPSTREAM_HASH = "89a24e2e18d2f8fa4627a0a47cf76c3682aef237b60d2cd115d6f5202e2e9896"
+
+
+def pinned_hash(public_key: Path) -> str:
+    pem = public_key.read_bytes()
+    if not pem.startswith(b"-----BEGIN PUBLIC KEY-----"):
+        raise SystemExit("No fork release public key provisioned")
+    der = subprocess.run(
+        ["openssl", "pkey", "-pubin", "-in", str(public_key), "-outform", "DER"],
+        capture_output=True, check=True,
+    ).stdout
+    fingerprint = hashlib.sha256(der).hexdigest()
+    if fingerprint == UPSTREAM_HASH:
+        raise SystemExit("The upstream key cannot sign fork releases")
+    return fingerprint
+
+
+def validate_release(version: str, commit: str, build_date: str) -> None:
+    if not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", version):
+        raise ValueError("Use an exact stable crate version for releases")
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("Expected a full Git commit ID")
+    built = datetime.fromisoformat(build_date.replace("Z", "+00:00"))
+    if built.utcoffset() != timedelta(0):
+        raise ValueError("Expected a UTC build date")
+    age = datetime.now(timezone.utc) - built
+    if not -timedelta(minutes=5) <= age <= timedelta(days=30):
+        raise ValueError("Release metadata outside its validity window")
 
 
 def binary_name(platform: str) -> str:
@@ -103,14 +135,14 @@ def compress(source: Path, target: Path, level: int) -> None:
 
 class Signer:
     def __init__(self, key_file: Path):
+        expected = pinned_hash(PUBLIC_KEY)
+        # Inspect only the public portion. Never export private key components.
         text = subprocess.run(
-            ["openssl", "pkey", "-in", str(key_file), "-noout", "-text"],
-            check=True,
-            capture_output=True,
-            text=True,
+            ["openssl", "pkey", "-in", str(key_file), "-noout", "-text_pub"],
+            check=True, capture_output=True, text=True,
         ).stdout
-        if "modulus:" not in text:
-            raise SystemExit("MANIFEST_SIGNING_KEY is not an RSA private key")
+        if not re.search(r"Public-Key: \((?:2048|3072|4096|8192) bit\)", text) or "modulus:" not in text.lower():
+            raise SystemExit("Expected an RSA signing key supported by the updater")
         self.key_file = key_file
         spki = subprocess.run(
             ["openssl", "pkey", "-in", str(key_file), "-pubout", "-outform", "DER"],
@@ -118,6 +150,8 @@ class Signer:
             capture_output=True,
         ).stdout
         self.public_key_sha256 = hashlib.sha256(spki).hexdigest()
+        if self.public_key_sha256 != expected:
+            raise SystemExit("Signing key does not match the pinned public key")
         self.public_pem = subprocess.run(
             ["openssl", "pkey", "-in", str(key_file), "-pubout"],
             check=True,
@@ -162,13 +196,17 @@ def main() -> int:
     parser.add_argument("--version", required=True)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--build-date", required=True, help="ISO 8601 UTC, e.g. 2026-12-04T05:05:48Z")
-    parser.add_argument("--enforcement", default="flag", choices=ENFORCEMENT_VALUES,
-                        help="manifestSignatureEnforcement (the published releases say \"flag\")")
+    parser.add_argument("--preview", action="store_true", help="unsigned build for testing only")
     parser.add_argument("--sdk-compat", type=Path, help="JSON file whose object becomes `sdkCompat`")
     parser.add_argument("--allow-partial", action="store_true", help="accept a subset of the 8 platforms")
     parser.add_argument("--zstd-level", type=int, default=19)
-    parser.add_argument("--asset-prefix", default="claude", help="flat release asset name prefix")
     args = parser.parse_args()
+    try:
+        validate_release(args.version, args.commit, args.build_date)
+    except ValueError as error:
+        parser.error(str(error))
+    if args.allow_partial and not args.preview:
+        raise SystemExit("Only previews may be partial")
 
     present = [p for p in PLATFORMS if (args.dist / p / binary_name(p)).is_file()]
     missing = [p for p in PLATFORMS if p not in present]
@@ -190,10 +228,12 @@ def main() -> int:
             raise SystemExit(f"{args.sdk_compat} must hold a JSON object")
 
     key_file = os.environ.get("MANIFEST_SIGNING_KEY_FILE")
-    signer = Signer(Path(key_file)) if key_file else None
+    if not args.preview and not key_file:
+        raise SystemExit("A manifest signing key is required for releases")
+    signer = None if args.preview else Signer(Path(key_file))
 
-    if args.out.exists():
-        shutil.rmtree(args.out)
+    if args.out.exists() or args.out.is_symlink():
+        raise SystemExit("Output directory already exists. Choose a new directory.")
     bucket = args.out / "bucket"
     release = bucket / args.version
     assets = args.out / "assets"
@@ -207,6 +247,8 @@ def main() -> int:
     for platform in present:
         name = binary_name(platform)
         source = args.dist / platform / name
+        if source.is_symlink() or source.parent.is_symlink() or not 0 < source.stat().st_size <= (1 << 30):
+            raise SystemExit(f"Invalid source binary for {platform}")
         target_dir = release / platform
         target_dir.mkdir()
         binary = target_dir / name
@@ -222,13 +264,14 @@ def main() -> int:
         rows.append((platform, size, checksum))
 
         suffix = ".exe" if name.endswith(".exe") else ""
-        flat.append((binary, f"{args.asset_prefix}-{platform}{suffix}"))
-        flat.append((zst, f"{args.asset_prefix}-{platform}{suffix}.zst"))
+        flat.append((binary, f"claude-{platform}{suffix}"))
+        flat.append((zst, f"claude-{platform}{suffix}.zst"))
 
     def document(platforms: dict) -> dict:
         doc = {
             "version": args.version,
-            "manifestSignatureEnforcement": args.enforcement,
+            "repository": REPOSITORY,
+            "manifestSignatureEnforcement": "always",
             "commit": args.commit,
             "buildDate": args.build_date,
             "platforms": platforms,
@@ -252,7 +295,7 @@ def main() -> int:
     for source, name in flat:
         shutil.copy2(source, assets / name)
     sums = "".join(f"{sha256_file(assets / name)}  {name}\n" for _, name in sorted(flat, key=lambda item: item[1]))
-    (assets / "SHA256SUMS").write_text(sums, encoding="ascii")
+    (assets / "SHA256SUMS").write_bytes(sums.encode("ascii"))
 
     lines = [
         f"### Dario Code {args.version}",
@@ -268,7 +311,7 @@ def main() -> int:
     if signer is not None:
         lines.append(f"Manifests signed; key `publicKeySha256` = `{signer.public_key_sha256}`.")
     else:
-        lines.append("Manifests **unsigned**: no `MANIFEST_SIGNING_KEY` secret, so no `.raw-sig.json` sidecars.")
+        lines.append("Unsigned preview. Do not distribute.")
     (args.out / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
     return 0

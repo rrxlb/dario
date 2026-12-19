@@ -12,6 +12,8 @@ use sha2::{Digest, Sha256};
 
 use crate::updater;
 
+// The old key identifies upstream releases only. Never use it as a fork trust root.
+#[cfg(test)]
 const PUBLIC_KEY_PEM: &str = "-----BEGIN PUBLIC KEY-----
 MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAp28rSV5I8HmK8CK9GixB
 UZR/gtJxeOCsRXO4EJiej40jzBmQA3cWXGosVO82ZfFsRKVTtMC5iB/HH9sxjncr
@@ -29,13 +31,25 @@ IgmI+CePUPB1pDf+lhPkU1MCAwEAAQ==
 ";
 
 const SIGNED_PREFIX: &[u8] = b"claude-code-manifest-v1\0";
-const FIRST_SIGNED: &str = "2.1.207";
-const FIRST_ENFORCING: &str = "2.1.269";
+const FORK_PUBLIC_KEY: &str = include_str!("../scripts/release/manifest-public.pem");
+const UPSTREAM_KEY_HASH: &str = "89a24e2e18d2f8fa4627a0a47cf76c3682aef237b60d2cd115d6f5202e2e9896";
+
+pub(crate) fn has_fork_key() -> bool {
+    valid_fork_key(FORK_PUBLIC_KEY)
+}
+
+fn valid_fork_key(pem: &str) -> bool {
+    if !pem.trim().starts_with("-----BEGIN PUBLIC KEY-----") || !pem.trim().ends_with("-----END PUBLIC KEY-----") {
+        return false;
+    }
+    pem_der(pem).is_some_and(|der| spki_rsa_key(&der).is_some() && hex(&Sha256::digest(&der)) != UPSTREAM_KEY_HASH)
+}
+
 const SIDECAR_ALGORITHM: &str = "RSASSA-PKCS1-v1_5-SHA512";
 
 const FEDSTART_MIRROR: &str = "https://claude.fedstart.com/claude-downloads";
 const MIRROR_REFUSAL: &str =
-    "Your organization's downloadsMirrorUrl setting must be https://claude.fedstart.com/claude-downloads. Ask your admin to correct it.";
+    "This build cannot install updates from a downloadsMirrorUrl mirror.";
 const NO_RELEASES_CONFIGURED: &str =
     "Self-updates are disabled in this build. Rebuild from https://github.com/rrxlb/dario.";
 
@@ -48,11 +62,10 @@ fn releases_base_for(mirror: Option<&str>) -> Result<String, String> {
 }
 
 fn releases_base_for_with(mirror: Option<&str>, configured: Option<String>) -> Result<String, String> {
-    match mirror {
-        None => configured.ok_or_else(|| NO_RELEASES_CONFIGURED.to_string()),
-        Some(url) if url == FEDSTART_MIRROR => Ok(format!("{url}/claude-code-releases")),
-        Some(_) => Err(MIRROR_REFUSAL.to_string()),
+    if mirror.is_some() {
+        return Err(MIRROR_REFUSAL.to_string());
     }
+    configured.filter(|base| base == updater::FORK_RELEASES).ok_or_else(|| NO_RELEASES_CONFIGURED.to_string())
 }
 
 fn mirror_setting() -> Option<String> {
@@ -102,7 +115,7 @@ impl std::fmt::Display for ManifestSignatureError {
 #[derive(Debug, Clone)]
 pub(crate) struct PlatformEntry {
     pub(crate) checksum: String,
-    pub(crate) size: Option<f64>,
+    pub(crate) size: Option<u64>,
     pub(crate) binary: Option<String>,
     pub(crate) bundle: Option<Value>,
 }
@@ -112,19 +125,6 @@ pub(crate) struct Manifest {
     pub(crate) version: String,
     pub(crate) enforcement: Option<String>,
     pub(crate) platforms: BTreeMap<String, PlatformEntry>,
-}
-
-pub(crate) fn channel_release_too_old(version: &str) -> bool {
-    !older(crate::config::VERSION, FIRST_ENFORCING) && older(version, FIRST_ENFORCING)
-}
-
-pub(crate) fn skipped_message(target: &str, latest: &str, saved: bool) -> String {
-    let current = crate::config::VERSION;
-    let other = if older(latest, FIRST_ENFORCING) { String::new() } else { format!(", or `claude install {latest}` to install that one") };
-    let saved = if saved { " Channel preference saved." } else { "" };
-    format!(
-        "Skipped: the update target for @{target} resolved to {latest}, which may check updates less strictly than this client ({current}), so nothing was installed.{saved} Run `claude install {current} --force` to install or repair this version{other}."
-    )
 }
 
 pub(crate) fn parse_manifest(bytes: &[u8]) -> Option<Manifest> {
@@ -145,7 +145,7 @@ pub(crate) fn parse_manifest(bytes: &[u8]) -> Option<Manifest> {
                 checksum: entry.get("checksum")?.as_str()?.to_string(),
                 size: match entry.get("size") {
                     None => None,
-                    Some(Value::Number(number)) => Some(number.as_f64()?),
+                    Some(Value::Number(number)) => Some(number.as_u64()?),
                     Some(_) => return None,
                 },
                 binary: match entry.get("binary") {
@@ -277,135 +277,54 @@ pub(crate) fn binary_name(platform: &str) -> &'static str {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SignaturePolicy {
-    Skip,
-    AllowUnsignedLegacy,
-    Require,
-    RequireEnforcingRelease,
-    RequireAlwaysEnforcingRelease,
+/// Only a successful manifest verification can supply the checksum and size
+/// used by the installer. No runtime setting can relax this policy.
+#[derive(Debug)]
+pub(crate) struct VerifiedAsset {
+    pub(crate) size: u64,
+    pub(crate) checksum: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EnforcingRelease {
-    Not,
-    Flag,
-    Always,
-}
+const MAX_ASSET_SIZE: u64 = 1024 * 1024 * 1024;
 
-fn older(a: &str, b: &str) -> bool {
-    updater::order(a, b) == std::cmp::Ordering::Less
-}
-
-pub(crate) fn signature_policy(version: &str, explicit_version: bool, require: EnforcingRelease) -> SignaturePolicy {
-    match require {
-        EnforcingRelease::Always => SignaturePolicy::RequireAlwaysEnforcingRelease,
-        EnforcingRelease::Flag => SignaturePolicy::RequireEnforcingRelease,
-        EnforcingRelease::Not if explicit_version && older(version, FIRST_SIGNED) => SignaturePolicy::AllowUnsignedLegacy,
-        EnforcingRelease::Not => SignaturePolicy::Require,
-    }
-}
-
-fn enforcement_check(policy: SignaturePolicy, enforcement: Option<&str>, version: &str) -> Result<(), ManifestSignatureError> {
-    let enforcing = enforcement == Some("always");
-    let wanted = match policy {
-        SignaturePolicy::RequireAlwaysEnforcingRelease => true,
-        SignaturePolicy::RequireEnforcingRelease => enforcement != Some("flag") || older(version, FIRST_ENFORCING),
-        _ => false,
-    };
-    if !enforcing && wanted {
-        return Err(ManifestSignatureError::update(version, "release_predates_enforcement"));
+fn check_target(version: &str, current: &str) -> Result<(), String> {
+    if !updater::well_formed(version) || !updater::order(version, current).is_gt() {
+        return Err("Updates require a valid version newer than the running binary.".into());
     }
     Ok(())
 }
 
-fn signatures_enforced() -> bool {
-    government_mirror() || crate::config::growthbook_gate("tengu_elegant_pancake")
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct VerifiedRelease {
-    pub(crate) manifest: Manifest,
-    pub(crate) signature_verified: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Refusal {
-    pub(crate) message: String,
-    pub(crate) force_may_help: bool,
-    pub(crate) skipped_unverified: bool,
-}
-
-impl Refusal {
-    fn error(message: impl Into<String>) -> Self {
-        Self { message: message.into(), force_may_help: true, skipped_unverified: false }
-    }
-}
-
-fn judge_release(
-    manifest_bytes: &[u8],
-    manifest: Manifest,
-    sidecar: Result<Value, SidecarFailure>,
+fn authenticate_asset(
+    bytes: &[u8],
+    sidecar: &Value,
+    key: &str,
     version: &str,
-    policy: SignaturePolicy,
-    enforced: bool,
-) -> Result<VerifiedRelease, ManifestSignatureError> {
-    if policy == SignaturePolicy::Skip {
-        return Ok(VerifiedRelease { manifest, signature_verified: false });
+    platform: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<VerifiedAsset, String> {
+    let manifest = verify_manifest(bytes, sidecar, version, key).map_err(|error| error.to_string())?;
+    let metadata: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    let commit = metadata["commit"].as_str().unwrap_or_default();
+    if manifest.enforcement.as_deref() != Some("always")
+        || metadata["repository"] != "rrxlb/dario"
+        || commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err("Release identity or mandatory signature policy is missing.".into());
     }
-    let outcome = (|| {
-        let sidecar = match sidecar {
-            Ok(sidecar) => sidecar,
-            Err(SidecarFailure::Missing) if policy == SignaturePolicy::AllowUnsignedLegacy => {
-                crate::skills::debug_log_line(&format!(
-                    "No manifest signature published for {version} (predates {FIRST_SIGNED}); continuing with checksum-only verification"
-                ));
-                return Ok(VerifiedRelease { manifest: manifest.clone(), signature_verified: false });
-            }
-            Err(failure) => return Err(ManifestSignatureError::update(version, failure.reason())),
-        };
-        let verified = verify_manifest(manifest_bytes, &sidecar, version, PUBLIC_KEY_PEM)?;
-        crate::skills::debug_log_line(&format!("Verified manifest signature for {version}"));
-        let platform = platform_key();
-        if let Some(entry) = verified.platforms.get(&platform) {
-            if entry.binary.as_deref() != Some(binary_name(&platform)) {
-                return Err(ManifestSignatureError::update(version, "binary_name_mismatch"));
-            }
-        }
-        enforcement_check(policy, verified.enforcement.as_deref(), version)?;
-        Ok(VerifiedRelease { manifest: verified, signature_verified: true })
-    })();
-    match outcome {
-        Err(error) if !enforced => {
-            crate::skills::debug_log_line(&format!(
-                "Manifest signature check failed for {version}: {} (enforcement disabled; continuing)",
-                error.reason
-            ));
-            Ok(VerifiedRelease { manifest, signature_verified: false })
-        }
-        other => other,
+    let built = chrono::DateTime::parse_from_rfc3339(metadata["buildDate"].as_str().unwrap_or_default())
+        .map_err(|_| "Invalid release date.")?;
+    let age = now.signed_duration_since(built);
+    if age < -chrono::Duration::minutes(5) || age > chrono::Duration::days(30) {
+        return Err("Release metadata is expired or dated in the future.".into());
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SidecarFailure {
-    Missing,
-    HttpError,
-    Interrupted,
-    Timeout,
-    Connection,
-}
-
-impl SidecarFailure {
-    fn reason(self) -> &'static str {
-        match self {
-            SidecarFailure::Missing => "sidecar_missing",
-            SidecarFailure::HttpError => "sidecar_fetch_http_error",
-            SidecarFailure::Interrupted => "sidecar_fetch_interrupted",
-            SidecarFailure::Timeout => "sidecar_fetch_timeout",
-            SidecarFailure::Connection => "sidecar_fetch_connection_error",
-        }
+    let entry = manifest.platforms.get(platform).ok_or("Release does not support this platform.")?;
+    if entry.binary.as_deref() != Some(binary_name(platform))
+        || entry.checksum.len() != 64 || !entry.checksum.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err("Invalid release binary name or checksum.".into());
     }
+    let size = entry.size.filter(|size| (1..=MAX_ASSET_SIZE).contains(size)).ok_or("Invalid release binary size.")?;
+    Ok(VerifiedAsset { size, checksum: entry.checksum.clone() })
 }
 
 pub(crate) fn platform_key() -> String {
@@ -425,85 +344,28 @@ pub(crate) fn platform_key() -> String {
     format!("{os}-{arch}")
 }
 
-const MANIFEST_TIMEOUT: Duration = Duration::from_secs(10);
-const SIDECAR_ATTEMPTS: u32 = 5;
-const SIDECAR_DEADLINE: Duration = Duration::from_secs(33);
-
-async fn fetch_sidecar(client: &reqwest::Client, url: &str) -> Result<Value, SidecarFailure> {
-    let started = Instant::now();
-    let mut attempt = 0u32;
-    loop {
-        attempt += 1;
-        let (failure, retry) = match updater::get(client, url).send().await {
-            Ok(response) if response.status().is_success() => match response.bytes().await {
-                Ok(body) if body.len() <= 65_536 => match serde_json::from_slice(&body) {
-                    Ok(value) => return Ok(value),
-                    Err(_) => (SidecarFailure::HttpError, false),
-                },
-                Ok(_) => (SidecarFailure::HttpError, false),
-                Err(error) => (if error.is_timeout() { SidecarFailure::Timeout } else { SidecarFailure::Connection }, true),
-            },
-            Ok(response) => {
-                let status = response.status().as_u16();
-                if status == 404 {
-                    return Err(SidecarFailure::Missing);
-                }
-                (SidecarFailure::HttpError, status == 429 || status >= 500)
-            }
-            Err(error) => (if error.is_timeout() { SidecarFailure::Timeout } else { SidecarFailure::Connection }, true),
-        };
-        if !retry || attempt >= SIDECAR_ATTEMPTS || started.elapsed() >= SIDECAR_DEADLINE {
-            return Err(if started.elapsed() > SIDECAR_DEADLINE + Duration::from_secs(33) && failure != SidecarFailure::HttpError {
-                SidecarFailure::Interrupted
-            } else {
-                failure
-            });
+async fn metadata(client: &reqwest::Client, url: &str, limit: usize) -> Result<Vec<u8>, String> {
+    let mut response = updater::get(client, url).send().await
+        .and_then(reqwest::Response::error_for_status).map_err(|e| e.to_string())?;
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+        if chunk.len() > limit - body.len() {
+            return Err("Release metadata exceeds the size limit.".into());
         }
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
-        let jitter = 0.75 + f64::from(nanos % 1000) / 2000.0;
-        tokio::time::sleep(Duration::from_millis((1000.0 * f64::from(1u32 << (attempt - 1)) * jitter) as u64)).await;
+        body.extend_from_slice(&chunk);
     }
+    Ok(body)
 }
 
-pub(crate) async fn verify_release(version: &str, policy: SignaturePolicy) -> Result<VerifiedRelease, Refusal> {
-    let base = releases_base().map_err(Refusal::error)?;
-    let Some(client) = updater::client(MANIFEST_TIMEOUT) else {
-        return Err(Refusal::error("client unavailable"));
-    };
-    let is_github = updater::github_repo_from_releases_base(&base).is_some();
-    let url = if is_github {
-        format!("{base}/download/v{version}/manifest.json")
-    } else {
-        format!("{base}/{version}/manifest.json")
-    };
-    let bytes = match updater::get(&client, &url).send().await {
-        Ok(response) if response.status().is_success() => match response.bytes().await {
-            Ok(body) if body.len() <= 1_048_576 => body,
-            Ok(_) => return Err(Refusal::error("maxContentLength size of 1048576 exceeded")),
-            Err(error) => return Err(Refusal::error(error.to_string())),
-        },
-        Ok(response) => return Err(Refusal::error(format!("Request failed with status code {}", response.status().as_u16()))),
-        Err(error) => return Err(Refusal::error(updater::request_message(&error, &url))),
-    };
-    let Some(manifest) = parse_manifest(&bytes) else {
-        return Err(Refusal::error(format!("Manifest for {version} is not a valid release manifest")));
-    };
-    let sidecar = if policy == SignaturePolicy::Skip {
-        Err(SidecarFailure::Missing)
-    } else {
-        let sidecar_url = if is_github {
-            format!("{base}/download/v{version}/manifest.json.raw-sig.json")
-        } else {
-            format!("{base}/{version}/manifest.json.raw-sig.json")
-        };
-        fetch_sidecar(&client, &sidecar_url).await
-    };
-    judge_release(&bytes, manifest, sidecar, version, policy, signatures_enforced()).map_err(|error| Refusal {
-        skipped_unverified: error.reason == "release_predates_enforcement"
-            && matches!(policy, SignaturePolicy::RequireEnforcingRelease | SignaturePolicy::RequireAlwaysEnforcingRelease),
-        force_may_help: false,
-        message: error.to_string(),
-    })
+pub(crate) async fn verify_release(version: &str, platform: &str) -> Result<VerifiedAsset, String> {
+    check_target(version, crate::config::VERSION)?;
+    let base = releases_base()?;
+    let client = updater::client(Duration::from_secs(30)).ok_or("HTTP client unavailable")?;
+    let url = github_manifest_url(&base, version);
+    let bytes = metadata(&client, &url, 1_048_576).await?;
+    let sidecar = metadata(&client, &format!("{url}.raw-sig.json"), 16_384).await?;
+    let signature = serde_json::from_slice(&sidecar).map_err(|_| "Invalid release signature metadata.")?;
+    authenticate_asset(&bytes, &signature, FORK_PUBLIC_KEY, version, platform, chrono::Utc::now())
 }
 
 pub(crate) fn github_asset_url(base: &str, version: &str, platform: &str) -> String {
@@ -513,17 +375,6 @@ pub(crate) fn github_asset_url(base: &str, version: &str, platform: &str) -> Str
 
 pub(crate) fn github_manifest_url(base: &str, version: &str) -> String {
     format!("{}/download/v{version}/manifest.json", base.trim_end_matches('/'))
-}
-
-pub(crate) fn manifest_platform_checksum(manifest: &Value, platform: &str) -> Option<String> {
-    let checksum = manifest
-        .get("platforms")?
-        .get(platform)?
-        .get("checksum")?
-        .as_str()?
-        .trim()
-        .to_ascii_lowercase();
-    (checksum.len() == 64 && checksum.bytes().all(|b| b.is_ascii_hexdigit())).then_some(checksum)
 }
 
 pub(crate) fn file_sha256(path: &Path) -> std::io::Result<String> {
@@ -541,7 +392,7 @@ pub(crate) fn file_sha256(path: &Path) -> std::io::Result<String> {
 
 pub(crate) fn retained_binary_matches(manifest_authenticated: bool, signed_checksum: Option<&str>, binary: &Path) -> bool {
     if !manifest_authenticated {
-        return true;
+        return false;
     }
     match (signed_checksum, file_sha256(binary)) {
         (Some(expected), Ok(actual)) => actual == expected,
@@ -807,7 +658,7 @@ wL3t7A+msoV6d/Za9Hj77BnKawRQN4dBYb/8FNZVmvkDDKC+0cztmXQewR7/GF60
         let parsed = verify_manifest(&bytes, &sign(&bytes), "2.1.400", TEST_KEY_PEM).unwrap();
         assert_eq!(parsed.version, "2.1.400");
         assert_eq!(parsed.enforcement.as_deref(), Some("always"));
-        assert_eq!(parsed.platforms["darwin-arm64"].size, Some(1234.0));
+        assert_eq!(parsed.platforms["darwin-arm64"].size, Some(1234));
     }
 
     #[test]
@@ -845,10 +696,10 @@ wL3t7A+msoV6d/Za9Hj77BnKawRQN4dBYb/8FNZVmvkDDKC+0cztmXQewR7/GF60
     }
 
     #[test]
-    fn the_shipped_key_is_a_4096_bit_rsa_key_with_the_hash_the_sidecars_name() {
+    fn the_upstream_key_is_identified_by_its_pinned_fingerprint() {
         let spki = pem_der(PUBLIC_KEY_PEM).unwrap();
         let rsa = spki_rsa_key(&spki).unwrap();
-        assert_eq!(hex(&Sha256::digest(&spki)), "89a24e2e18d2f8fa4627a0a47cf76c3682aef237b60d2cd115d6f5202e2e9896");
+        assert_eq!(hex(&Sha256::digest(&spki)), UPSTREAM_KEY_HASH);
         assert!(rsa.len() > 500, "{}", rsa.len());
     }
 
@@ -885,44 +736,46 @@ wL3t7A+msoV6d/Za9Hj77BnKawRQN4dBYb/8FNZVmvkDDKC+0cztmXQewR7/GF60
     }
 
     #[test]
-    fn the_policy_follows_the_release_age_and_the_channel() {
-        use EnforcingRelease::*;
-        assert_eq!(signature_policy("2.1.100", true, Not), SignaturePolicy::AllowUnsignedLegacy);
-        assert_eq!(signature_policy("2.1.100", false, Not), SignaturePolicy::Require);
-        assert_eq!(signature_policy("2.1.207", true, Not), SignaturePolicy::Require);
-        assert_eq!(signature_policy("2.1.100", true, Flag), SignaturePolicy::RequireEnforcingRelease);
-        assert_eq!(signature_policy("2.1.400", false, Always), SignaturePolicy::RequireAlwaysEnforcingRelease);
-    }
+    fn fork_updates_reject_rollback_invalid_keys_and_untrusted_metadata() {
+        assert!(!valid_fork_key(""));
+        assert!(!valid_fork_key(PUBLIC_KEY_PEM));
+        assert!(valid_fork_key(TEST_KEY_PEM));
+        for target in ["2.1.100", "2.1.399", "2.1.399-beta.1", "2.1.400/other"] {
+            assert!(check_target(target, "2.1.399").is_err());
+        }
+        assert!(check_target("2.1.400", "2.1.399").is_ok());
 
-    #[test]
-    fn a_release_that_does_not_enforce_signatures_is_no_channel_target() {
-        let check = |policy, enforcement: Option<&str>, version| enforcement_check(policy, enforcement, version).map_err(|error| error.reason);
-        assert_eq!(check(SignaturePolicy::Require, None, "2.1.400"), Ok(()));
-        assert_eq!(check(SignaturePolicy::RequireEnforcingRelease, Some("always"), "2.1.100"), Ok(()));
-        assert_eq!(check(SignaturePolicy::RequireEnforcingRelease, Some("flag"), "2.1.400"), Ok(()));
-        assert_eq!(check(SignaturePolicy::RequireEnforcingRelease, Some("flag"), "2.1.268"), Err("release_predates_enforcement"));
-        assert_eq!(check(SignaturePolicy::RequireEnforcingRelease, None, "2.1.400"), Err("release_predates_enforcement"));
-        assert_eq!(check(SignaturePolicy::RequireAlwaysEnforcingRelease, Some("flag"), "2.1.400"), Err("release_predates_enforcement"));
-        assert_eq!(check(SignaturePolicy::RequireAlwaysEnforcingRelease, Some("always"), "2.1.400"), Ok(()));
-    }
-
-    #[test]
-    fn judging_a_release_applies_the_policy_and_the_enforcement_switch() {
-        let bytes = manifest("2.1.400");
-        let parsed = || parse_manifest(&bytes).unwrap();
-        let good = judge_release(&bytes, parsed(), Ok(sign(&bytes)), "2.1.400", SignaturePolicy::Require, true);
-        assert!(good.is_err(), "the shipped key did not sign these test bytes");
-        assert_eq!(good.unwrap_err().reason, "key_mismatch");
-        let missing = judge_release(&bytes, parsed(), Err(SidecarFailure::Missing), "2.1.400", SignaturePolicy::Require, true);
-        assert_eq!(missing.unwrap_err().reason, "sidecar_missing");
-        let legacy = judge_release(&bytes, parsed(), Err(SidecarFailure::Missing), "2.1.100", SignaturePolicy::AllowUnsignedLegacy, true).unwrap();
-        assert!(!legacy.signature_verified);
-        let slow = judge_release(&bytes, parsed(), Err(SidecarFailure::Timeout), "2.1.400", SignaturePolicy::Require, true);
-        assert_eq!(slow.unwrap_err().reason, "sidecar_fetch_timeout");
-        let lenient = judge_release(&bytes, parsed(), Err(SidecarFailure::HttpError), "2.1.400", SignaturePolicy::Require, false).unwrap();
-        assert!(!lenient.signature_verified);
-        let skipped = judge_release(&bytes, parsed(), Err(SidecarFailure::Missing), "2.1.400", SignaturePolicy::Skip, true).unwrap();
-        assert!(!skipped.signature_verified);
+        let now = chrono::Utc::now();
+        let mut data: Value = serde_json::from_slice(&manifest("2.1.400")).unwrap();
+        data["repository"] = "rrxlb/dario".into();
+        data["commit"] = "a".repeat(40).into();
+        data["buildDate"] = now.to_rfc3339().into();
+        let verify = |bytes: &[u8], sidecar: &Value, platform: &str| {
+            authenticate_asset(bytes, sidecar, TEST_KEY_PEM, "2.1.400", platform, now)
+        };
+        let bytes = serde_json::to_vec(&data).unwrap();
+        let signature = sign(&bytes);
+        let good = verify(&bytes, &signature, "darwin-arm64").unwrap();
+        assert_eq!((good.size, good.checksum), (1234, "a".repeat(64)));
+        assert!(verify(&bytes, &Value::Null, "darwin-arm64").is_err());
+        assert!(verify(&bytes, &signature, "win32-x64").is_err());
+        assert!(verify(&bytes, &signature, "linux-x64").is_err());
+        for (pointer, value) in [
+            ("/repository", Value::from("other/dario")),
+            ("/commit", Value::Null),
+            ("/manifestSignatureEnforcement", "flag".into()),
+            ("/buildDate", (now - chrono::Duration::days(31)).to_rfc3339().into()),
+            ("/buildDate", (now + chrono::Duration::minutes(6)).to_rfc3339().into()),
+            ("/platforms/darwin-arm64/binary", "claude.exe".into()),
+            ("/platforms/darwin-arm64/checksum", "bad".into()),
+            ("/platforms/darwin-arm64/size", 0.into()),
+            ("/platforms/darwin-arm64/size", (MAX_ASSET_SIZE + 1).into()),
+        ] {
+            let mut bad = data.clone();
+            *bad.pointer_mut(pointer).unwrap() = value;
+            let bytes = serde_json::to_vec(&bad).unwrap();
+            assert!(verify(&bytes, &sign(&bytes), "darwin-arm64").is_err(), "{pointer}");
+        }
     }
 
     #[test]
@@ -937,17 +790,15 @@ wL3t7A+msoV6d/Za9Hj77BnKawRQN4dBYb/8FNZVmvkDDKC+0cztmXQewR7/GF60
     }
 
     #[test]
-    fn the_mirror_is_the_government_one_or_nothing() {
+    fn mirrors_cannot_override_the_fork_or_enable_a_source_build() {
         assert_eq!(releases_base_for_with(None, None).unwrap_err(), NO_RELEASES_CONFIGURED);
-        assert_eq!(
-            releases_base_for_with(None, Some("https://releases.example.com/claude".into())).unwrap(),
-            "https://releases.example.com/claude"
-        );
-        assert_eq!(
-            releases_base_for_with(Some(FEDSTART_MIRROR), None).unwrap(),
-            "https://claude.fedstart.com/claude-downloads/claude-code-releases"
-        );
-        assert_eq!(releases_base_for_with(Some("https://example.com/mirror"), None).unwrap_err(), MIRROR_REFUSAL);
+        let configured = Some(updater::FORK_RELEASES.to_owned());
+        assert_eq!(releases_base_for_with(None, configured.clone()).unwrap(), updater::FORK_RELEASES);
+        assert!(releases_base_for_with(None, Some("https://example.com".into())).is_err());
+        for mirror in [FEDSTART_MIRROR, "https://example.com/mirror"] {
+            assert_eq!(releases_base_for_with(Some(mirror), None).unwrap_err(), MIRROR_REFUSAL);
+            assert_eq!(releases_base_for_with(Some(mirror), configured.clone()).unwrap_err(), MIRROR_REFUSAL);
+        }
     }
 
     #[test]
@@ -1060,7 +911,7 @@ wL3t7A+msoV6d/Za9Hj77BnKawRQN4dBYb/8FNZVmvkDDKC+0cztmXQewR7/GF60
     }
 
     #[test]
-    fn a_retained_binary_is_compared_with_the_signed_checksum_only_when_signed() {
+    fn retained_binaries_require_an_authenticated_checksum() {
         let dir = scratch();
         let binary = dir.join("claude");
         std::fs::write(&binary, b"binary bytes").unwrap();
@@ -1069,7 +920,8 @@ wL3t7A+msoV6d/Za9Hj77BnKawRQN4dBYb/8FNZVmvkDDKC+0cztmXQewR7/GF60
         assert!(!retained_binary_matches(true, Some(&"0".repeat(64)), &binary));
         assert!(!retained_binary_matches(true, None, &binary));
         assert!(!retained_binary_matches(true, Some(&checksum), &dir.join("missing")));
-        assert!(retained_binary_matches(false, None, &binary), "an unauthenticated manifest activates the retained copy");
+        assert!(!retained_binary_matches(false, None, &binary));
+        assert!(!retained_binary_matches(false, Some(&checksum), &binary));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

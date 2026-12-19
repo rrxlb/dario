@@ -5,21 +5,18 @@
 #   sh install.sh --local target/release/claude --no-alias-claude
 #
 # Options (or env vars):
-#   --version <tag>       Release tag to install (default: latest; env: DARIO_VERSION)
 #   --dir <path>          Install directory (default: ~/.local/bin; env: DARIO_INSTALL_DIR)
 #   --alias-claude        Also link 'claude' -> 'dario' without prompting (env: DARIO_ALIAS_CLAUDE=1)
 #   --no-alias-claude     Do not prompt to link 'claude' (env: DARIO_ALIAS_CLAUDE=0)
-#   --local <binary>      Install from a local binary file instead of downloading
+#   --local <binary>      Install a trusted local binary (required unless uninstalling)
 #   --uninstall           Remove dario (and restore backed-up claude if linked by us)
 #   -h, --help            Show this help
 
 set -eu
 
-REPO="${DARIO_REPO:-rrxlb/dario}"
 BIN_NAME="dario"
 ALIAS_NAME="claude"
 INSTALL_DIR="${DARIO_INSTALL_DIR:-$HOME/.local/bin}"
-VERSION="${DARIO_VERSION:-latest}"
 ALIAS_CLAUDE="${DARIO_ALIAS_CLAUDE:-ask}"
 LOCAL_BIN=""
 UNINSTALL=0
@@ -32,14 +29,14 @@ usage() {
 Install $BIN_NAME (native Rust build of Claude Code) to \$HOME/.local/bin/$BIN_NAME.
 
 Usage:
-  sh install.sh [options]
+  sh install.sh --local <binary> [options]
+  sh install.sh --uninstall [--dir <path>]
 
 Options:
-  --version <tag>       Release tag (e.g. v2.1.337) or "latest" (default: latest)
   --dir <path>          Install directory (default: \$HOME/.local/bin)
   --alias-claude        Also launch $BIN_NAME when running '$ALIAS_NAME' (replaces Claude Code)
   --no-alias-claude     Install '$BIN_NAME' only; skip the '$ALIAS_NAME' prompt
-  --local <binary>      Install from a local binary path instead of GitHub Releases
+  --local <binary>      Install a trusted local binary
   --uninstall           Uninstall '$BIN_NAME' and restore any backed-up '$ALIAS_NAME'
   -h, --help            Show this help
 EOF
@@ -47,11 +44,8 @@ EOF
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --version)
-      [ "$#" -ge 2 ] || err "--version requires a value"
-      VERSION="$2"; shift 2 ;;
-    --version=*)
-      VERSION="${1#*=}"; shift ;;
+    --version|--version=*)
+      err "Remote installation is disabled. Build from source and use --local <binary>." ;;
     --dir)
       [ "$#" -ge 2 ] || err "--dir requires a value"
       INSTALL_DIR="$2"; shift 2 ;;
@@ -82,67 +76,6 @@ case "$ALIAS_CLAUDE" in
   ask|"") ALIAS_CLAUDE="ask" ;;
   *) err "invalid DARIO_ALIAS_CLAUDE value: $ALIAS_CLAUDE (use 1, 0, or ask)" ;;
 esac
-
-detect_platform() {
-  os=$(uname -s)
-  arch=$(uname -m)
-
-  case "$os" in
-    Darwin) os_key="darwin" ;;
-    Linux)  os_key="linux" ;;
-    *)      err "unsupported OS: $os (use install.ps1 on Windows)" ;;
-  esac
-
-  case "$arch" in
-    arm64|aarch64) arch_key="arm64" ;;
-    x86_64|amd64)  arch_key="x64" ;;
-    *)             err "unsupported architecture: $arch" ;;
-  esac
-
-  if [ "$os_key" = "linux" ]; then
-    # Detect musl (Alpine, Void musl, static containers) vs glibc.
-    is_musl=0
-    if [ -f /etc/alpine-release ]; then
-      is_musl=1
-    elif command -v ldd >/dev/null 2>&1; then
-      if ldd --version 2>&1 | grep -qi musl; then
-        is_musl=1
-      fi
-    elif [ ! -e /lib/ld-linux-x86-64.so.2 ] && [ ! -e /lib/ld-linux-aarch64.so.1 ] && [ ! -e /lib64/ld-linux-x86-64.so.2 ]; then
-      is_musl=1
-    fi
-    if [ "$is_musl" -eq 1 ]; then
-      printf '%s-%s-musl' "$os_key" "$arch_key"
-      return
-    fi
-  fi
-
-  printf '%s-%s' "$os_key" "$arch_key"
-}
-
-sha256_file() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | awk '{print $1}'
-  elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" | awk '{print $1}'
-  elif command -v openssl >/dev/null 2>&1; then
-    openssl dgst -sha256 "$1" | awk '{print $NF}'
-  else
-    err "need sha256sum, shasum, or openssl to verify download checksum"
-  fi
-}
-
-fetch() {
-  url="$1"
-  out="$2"
-  if command -v curl >/dev/null 2>&1; then
-    curl -fLsS --retry 3 --retry-delay 1 -o "$out" "$url"
-  elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$out" "$url"
-  else
-    err "need curl or wget to download $url"
-  fi
-}
 
 points_to_dario() {
   link_path="$1"
@@ -179,6 +112,9 @@ if [ "$UNINSTALL" -eq 1 ]; then
   exit 0
 fi
 
+[ -n "$LOCAL_BIN" ] || err "Remote installation is disabled. Build from source and use --local <binary>."
+[ -f "$LOCAL_BIN" ] && [ -s "$LOCAL_BIN" ] || err "local binary missing or empty: $LOCAL_BIN"
+
 # Keep staging private and on the destination filesystem for atomic rename.
 mkdir -p "$INSTALL_DIR"
 DEST="$INSTALL_DIR/$BIN_NAME"
@@ -189,59 +125,10 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM
 STAGE="$TMP_DIR/$BIN_NAME"
 
-if [ -n "$LOCAL_BIN" ]; then
-  [ -f "$LOCAL_BIN" ] || err "local binary not found: $LOCAL_BIN"
-  cp "$LOCAL_BIN" "$STAGE"
-  chmod 755 "$STAGE"
-  mv -f "$STAGE" "$DEST"
-  say "Installed $BIN_NAME from $LOCAL_BIN -> $DEST"
-else
-  PLATFORM=$(detect_platform)
-  ASSET="claude-$PLATFORM"
-  if [ "$VERSION" = "latest" ]; then
-    BASE_URL="https://github.com/$REPO/releases/latest/download"
-  else
-    case "$VERSION" in
-      v*) TAG="$VERSION" ;;
-      *)  TAG="v$VERSION" ;;
-    esac
-    BASE_URL="https://github.com/$REPO/releases/download/$TAG"
-  fi
-
-  say "Installing $BIN_NAME ($PLATFORM, $VERSION) -> $DEST"
-
-  SUMS_FILE="$TMP_DIR/SHA256SUMS"
-  fetch "$BASE_URL/SHA256SUMS" "$SUMS_FILE" || err "failed to fetch $BASE_URL/SHA256SUMS"
-
-  USE_ZST=0
-  if command -v zstd >/dev/null 2>&1 && grep -q "  $ASSET.zst$" "$SUMS_FILE"; then
-    USE_ZST=1
-  fi
-
-  if [ "$USE_ZST" -eq 1 ]; then
-    DL_NAME="$ASSET.zst"
-  else
-    DL_NAME="$ASSET"
-  fi
-
-  EXPECTED_SHA=$(awk -v f="$DL_NAME" '$2 == f {print $1; exit}' "$SUMS_FILE")
-  [ -n "$EXPECTED_SHA" ] || err "no checksum for $DL_NAME in SHA256SUMS"
-
-  DL_FILE="$TMP_DIR/$DL_NAME"
-  fetch "$BASE_URL/$DL_NAME" "$DL_FILE" || err "failed to download $BASE_URL/$DL_NAME"
-
-  ACTUAL_SHA=$(sha256_file "$DL_FILE")
-  [ "$ACTUAL_SHA" = "$EXPECTED_SHA" ] || err "checksum mismatch for $DL_NAME (expected $EXPECTED_SHA, got $ACTUAL_SHA)"
-
-  if [ "$USE_ZST" -eq 1 ]; then
-    zstd -dq -o "$STAGE" "$DL_FILE"
-  else
-    mv "$DL_FILE" "$STAGE"
-  fi
-  chmod 755 "$STAGE"
-  mv -f "$STAGE" "$DEST"
-  say "Installed $BIN_NAME -> $DEST (sha256 verified)"
-fi
+cp "$LOCAL_BIN" "$STAGE"
+chmod 755 "$STAGE"
+mv -f "$STAGE" "$DEST"
+say "Installed $BIN_NAME from $LOCAL_BIN -> $DEST"
 
 # Optional: also install 'claude' symlink pointing to 'dario' (replaces Claude Code).
 find_existing_claude() {

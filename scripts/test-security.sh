@@ -52,7 +52,7 @@ cargo test --locked --bin claude "$@" \
   cross_origin_redirect_cannot_ \
   configured_get_redirects_keep_secrets_on_origin_only \
   reader_runs_only_after_sandbox_verification \
-  updater::tests::default_build \
+  updater::tests:: \
   cmd_update::tests::github \
   release_verify::tests:: \
   api_key_approval_uses_the_whole_key \

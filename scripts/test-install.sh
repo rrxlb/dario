@@ -29,6 +29,18 @@ printf 'first' > "$root/first$ext"
 printf 'second' > "$root/second$ext"
 "${installer[@]}" "${local_args[@]}" "$root/first$ext"
 cmp "$root/first$ext" "$dest"
+# Neither legacy environment overrides nor CLI flags can fetch unsigned binaries.
+if DARIO_REPO=example/untrusted DARIO_VERSION=latest "${installer[@]}" 2>/dev/null; then
+  echo "Installer accepted a remote source" >&2
+  exit 1
+fi
+: > "$root/empty$ext"
+if "${installer[@]}" "${local_args[@]}" "$root/empty$ext" 2>/dev/null; then
+  echo "Installer accepted an empty binary" >&2
+  exit 1
+fi
+cmp "$root/first$ext" "$dest"
+[[ $(cat "$alias_path") == original ]]
 if "${installer[@]}" "${local_args[@]}" "$root/missing$ext" 2>/dev/null; then
   echo "Installer accepted a missing binary" >&2
   exit 1

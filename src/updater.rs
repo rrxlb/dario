@@ -10,7 +10,7 @@ pub(crate) const FORK_RELEASES: &str = "https://github.com/rrxlb/dario/releases"
 pub(crate) const CONFIGURED_RELEASES: Option<&str> = option_env!("CLAUDE_RUST_RELEASES_URL");
 
 pub(crate) fn configured_releases_base() -> Option<String> {
-    configured_releases_base_from(CONFIGURED_RELEASES)
+    configured_releases_base_from(CONFIGURED_RELEASES).filter(|_| crate::release_verify::has_fork_key())
 }
 
 // Source builds stay local. Only an explicit build-time selection of this
@@ -30,16 +30,15 @@ pub(crate) fn github_repo_from_releases_base(base: &str) -> Option<&str> {
 }
 
 pub(crate) fn parse_github_redirect_tag(location: &str) -> Option<String> {
-    let (_, tail) = location.split_once("/releases/tag/")?;
+    let tail = location.strip_prefix("https://github.com/rrxlb/dario/releases/tag/")
+        .or_else(|| location.strip_prefix("/rrxlb/dario/releases/tag/"))?;
     let raw = tail.split(['?', '#']).next()?.trim();
     let version = raw.strip_prefix('v').unwrap_or(raw);
     well_formed(version).then(|| version.to_string())
 }
 const FIRST_CHECK_AFTER: Duration = Duration::from_secs(10);
 const CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
-const VERSION_ATTEMPTS: u32 = 3;
 const VERSION_TIMEOUT: Duration = Duration::from_secs(30);
-const MANIFEST_TIMEOUT: Duration = Duration::from_secs(10);
 const AXIOS_USER_AGENT: &str = "axios/1.15.2";
 const ACCEPT: &str = "application/json, text/plain, */*";
 const ACCEPT_ENCODING: &str = "gzip, compress, deflate, br";
@@ -185,20 +184,10 @@ pub(crate) async fn channel_version(channel: &str) -> Result<String, String> {
         return Ok(version.to_string());
     }
     match channel {
-        "stable" | "latest" => version_pointer(channel).await,
+        "stable" | "latest" => version_pointer().await,
         "rc" => Err(format!("TelemetrySafeError: Invalid channel: {channel}. Use 'stable' or 'latest'")),
         _ => Err(format!("TelemetrySafeError: Invalid channel: {channel}. Use 'latest' or 'stable'")),
     }
-}
-
-pub(crate) fn installable_target(target: &str) -> bool {
-    static LITERAL: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r"^v?\d+\.\d+\.\d+(-\S+)?$").expect("valid regex"));
-    matches!(target, "stable" | "latest") || LITERAL.is_match(target)
-}
-
-pub(crate) async fn resolve_target(target: &str) -> Result<String, String> {
-    channel_version(target).await.map_err(|error| error.trim_start_matches("TelemetrySafeError: ").to_string())
 }
 
 async fn github_latest_version(base: &str, repo: &str) -> Result<String, String> {
@@ -254,48 +243,10 @@ async fn github_latest_version(base: &str, repo: &str) -> Result<String, String>
     Ok(version.to_string())
 }
 
-async fn version_pointer(channel: &str) -> Result<String, String> {
+async fn version_pointer() -> Result<String, String> {
     let base = crate::release_verify::releases_base()?;
-    if let Some(repo) = github_repo_from_releases_base(&base) {
-        return github_latest_version(&base, repo).await;
-    }
-    let url = format!("{base}/{channel}");
-    let failed = |attempts: u32, message: &str| {
-        format!("TelemetrySafeError: Failed to fetch version from {url} after {attempts} attempt(s): {message}")
-    };
-    let Some(client) = client(VERSION_TIMEOUT) else {
-        return Err(failed(1, "client unavailable"));
-    };
-    let mut attempt = 0;
-    let body = loop {
-        attempt += 1;
-        let error = match get(&client, &url).send().await {
-            Ok(response) if response.status().is_success() => match response.text().await {
-                Ok(body) => break body,
-                Err(error) => request_message(&error, &url),
-            },
-            Ok(response) => format!("Request failed with status code {}", response.status().as_u16()),
-            Err(error) => request_message(&error, &url),
-        };
-        if attempt >= VERSION_ATTEMPTS {
-            return Err(failed(attempt, &error));
-        }
-        let base = 500u64 * 3u64.pow(attempt - 1);
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.subsec_nanos())
-            .unwrap_or(0);
-        let jitter = 0.75 + f64::from(nanos % 1000) / 2000.0;
-        tokio::time::sleep(Duration::from_millis((base as f64 * jitter) as u64)).await;
-    };
-    let version = body.trim();
-    if !well_formed(version) {
-        return Err(format!(
-            "TelemetrySafeError: Version pointer for {channel} did not return a version (got {} bytes)",
-            version.encode_utf16().count()
-        ));
-    }
-    Ok(version.to_string())
+    let repo = github_repo_from_releases_base(&base).ok_or("Invalid fork release source")?;
+    github_latest_version(&base, repo).await
 }
 
 pub(crate) fn request_message(error: &reqwest::Error, url: &str) -> String {
@@ -332,10 +283,6 @@ pub(crate) const LAUNCHER: &str = if cfg!(windows) { "claude.exe" } else { "clau
 
 fn install_paths() -> Option<(PathBuf, PathBuf)> {
     Some((data_home()?.join("claude").join("versions"), install_home()?.join(".local").join("bin").join(LAUNCHER)))
-}
-
-fn installed(version: &str) -> bool {
-    install_paths().is_some_and(|(versions, launcher)| executable(&versions.join(version)) && executable(&launcher))
 }
 
 fn newer(a: &str, b: &str) -> bool {
@@ -504,12 +451,6 @@ struct ManagerFooter {
 
 static MANAGER_FOOTER: LazyLock<Mutex<ManagerFooter>> = LazyLock::new(|| Mutex::new(ManagerFooter::default()));
 
-fn update_footer(change: impl FnOnce(&mut ManagerFooter)) {
-    if let Ok(mut footer) = MANAGER_FOOTER.lock() {
-        change(&mut footer);
-    }
-}
-
 pub(crate) fn manual_command(manager: &str, cask: Option<&str>) -> String {
     match manager {
         "homebrew" => format!("brew upgrade {}", cask.unwrap_or("claude-code")),
@@ -575,23 +516,27 @@ pub async fn check() -> Check {
     let Ok(latest) = channel_version("latest").await else {
         return Check::Failed;
     };
-    release_verdict(&latest, install_paths().is_some(), installed(&latest))
-}
-
-fn release_verdict(latest: &str, paths: bool, installed_now: bool) -> Check {
-    if !newer(latest, VERSION) {
+    if !newer(&latest, VERSION) {
         return Check::Current;
     }
-    if paths && installed_now {
-        Check::Installed(latest.to_string())
-    } else {
-        Check::NotAttempted
+    let Some((versions, launcher)) = install_paths() else { return Check::NotAttempted };
+    let binary = versions.join(&latest);
+    if !executable(&binary) || !executable(&launcher) {
+        return Check::NotAttempted;
     }
+    // A filename alone cannot establish that an already staged release is genuine.
+    let Ok(asset) = crate::release_verify::verify_release(&latest, &crate::release_verify::platform_key()).await else {
+        return Check::Failed;
+    };
+    let verified = tokio::task::spawn_blocking(move || {
+        crate::release_verify::retained_binary_matches(true, Some(&asset.checksum), &binary)
+            && crate::release_verify::retained_binary_matches(true, Some(&asset.checksum), &launcher)
+    }).await.unwrap_or(false);
+    if verified { Check::Installed(latest) } else { Check::Failed }
 }
 
 pub fn spawn(started: Instant, failed: Arc<AtomicBool>, installed: Arc<AtomicBool>) {
-    // Never poll Anthropic's release server or invoke Anthropic's Homebrew /
-    // Winget packages unless this build was compiled with its own release URL.
+    // Source builds do not poll release servers. Package managers own their updates.
     if configured_releases_base().is_none() {
         return;
     }
@@ -599,21 +544,13 @@ pub fn spawn(started: Instant, failed: Arc<AtomicBool>, installed: Arc<AtomicBoo
         return;
     }
     tokio::spawn(async move {
-        let (installation, manager) = tokio::task::spawn_blocking(crate::cmd_update::running_installation)
-            .await
-            .unwrap_or(("native", None));
-        if let Some(manager) = manager {
-            spawn_package_manager(manager, installed);
-            return;
-        }
         if disabled_reason().is_some() {
             return;
         }
-        let path = match installation {
-            "npm-global" => InstallPath::NpmGlobal,
-            "npm-local" => InstallPath::NpmLocal,
-            _ => InstallPath::Native,
+        let Ok(("native", None)) = tokio::task::spawn_blocking(crate::cmd_update::running_installation).await else {
+            return;
         };
+        let path = InstallPath::Native;
         let first = (started + FIRST_CHECK_AFTER).saturating_duration_since(Instant::now());
         tokio::time::sleep(first).await;
         loop {
@@ -682,8 +619,6 @@ pub const PACKAGE_MANAGER_AUTO_UPDATE: &str = "CLAUDE_CODE_PACKAGE_MANAGER_AUTO_
 
 const PACKAGE_MANAGER_TIMEOUT: Duration = Duration::from_secs(300);
 
-const PACKAGE_MANAGER_RETRY: Duration = Duration::from_secs(30 * 60);
-
 pub fn package_manager_env(manager: &str) -> Vec<(&'static str, &'static str)> {
     match manager {
         "homebrew" => vec![("HOMEBREW_NO_AUTO_UPDATE", "")],
@@ -724,145 +659,6 @@ pub fn package_manager_command(manager: &str, cask: Option<&str>) -> Option<(Str
         }
         _ => None,
     }
-}
-
-fn event(name: &str, properties: &str) {
-    crate::skills::debug_log_line(&format!("{name} {properties}"));
-}
-
-enum PackageManagerCheck {
-    Current,
-    Available(String),
-    Installed(String),
-    Failed(String),
-}
-
-async fn package_manager_check(manager: &'static str) -> PackageManagerCheck {
-    let exe = std::env::current_exe().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
-    let cask = (manager == "homebrew").then(|| crate::cmd_update::homebrew_cask(&exe)).flatten();
-    update_footer(|footer| {
-        footer.manager = Some(manager);
-        footer.cask = cask.clone();
-    });
-    let channel = if manager == "homebrew" {
-        if cask.as_deref() == Some("claude-code@latest") { "latest".to_string() } else { "stable".to_string() }
-    } else {
-        crate::cmd_update::saved_channel()
-    };
-    let target = match manager {
-        "homebrew" => crate::cmd_update::homebrew_version(cask.as_deref().unwrap_or("claude-code"), &channel).await,
-        _ => channel_version(&channel).await.ok(),
-    };
-    let Some(target) = target else {
-        return PackageManagerCheck::Current;
-    };
-    let mut capped = false;
-    let target = match crate::cmd_update::max_version() {
-        Some(ceiling) if newer(&target, &ceiling) => {
-            if !newer(&ceiling, VERSION) {
-                return PackageManagerCheck::Current;
-            }
-            capped = true;
-            ceiling
-        }
-        _ => target,
-    };
-    if !newer(&target, VERSION) || crate::cmd_update::policy_refusal(&target).is_some() {
-        return PackageManagerCheck::Current;
-    }
-    if capped {
-        return PackageManagerCheck::Available(target);
-    }
-    let Some((program, args)) = package_manager_command(manager, cask.as_deref()) else {
-        return PackageManagerCheck::Available(target);
-    };
-    if !crate::cmd_update::env_truthy(PACKAGE_MANAGER_AUTO_UPDATE) {
-        return PackageManagerCheck::Available(target);
-    }
-    let (homebrew, winget) = (manager == "homebrew", manager == "winget");
-    let properties = format!("{{\"pm_homebrew\":{homebrew},\"pm_winget\":{winget}}}");
-    update_footer(|footer| {
-        footer.latest = Some(target.clone());
-        footer.updating = true;
-    });
-    event("tengu_pkg_manager_auto_updater_start", &properties);
-    let started = Instant::now();
-    let env = package_manager_env(manager);
-    let cwd = dirs::home_dir();
-    let program_name = program.clone();
-    let run = tokio::task::spawn_blocking(move || {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        crate::cmd_update::run_command(&program, &args, cwd.as_deref(), &env, PACKAGE_MANAGER_TIMEOUT)
-    })
-    .await
-    .ok()
-    .flatten();
-    let latency = started.elapsed().as_millis();
-    update_footer(|footer| footer.updating = false);
-    match run {
-        Some(run) if run.code == 0 => {
-            event("tengu_pkg_manager_auto_updater_success", &format!("{properties},\"latency_ms\":{latency}"));
-            PackageManagerCheck::Installed(target)
-        }
-        Some(run) => {
-            let detail = if run.stderr.is_empty() { run.stdout } else { run.stderr };
-            event(
-                "tengu_pkg_manager_auto_updater_fail",
-                &format!("{properties},\"latency_ms\":{latency},\"exit_code\":{}", run.code),
-            );
-            PackageManagerCheck::Failed(format!("PackageManagerAutoUpdater: {program_name} exited {}: {detail}", run.code))
-        }
-        None => {
-            event(
-                "tengu_pkg_manager_auto_updater_fail",
-                &format!("{properties},\"latency_ms\":{latency},\"exit_code\":null"),
-            );
-            PackageManagerCheck::Failed(format!("PackageManagerAutoUpdater: {program_name} did not finish within five minutes"))
-        }
-    }
-}
-
-fn spawn_package_manager(manager: &'static str, installed: Arc<AtomicBool>) {
-    tokio::spawn(async move {
-        let mut failed_at: Option<Instant> = None;
-        loop {
-            let due = failed_at.is_none_or(|at| at.elapsed() >= PACKAGE_MANAGER_RETRY);
-            if due && result().is_none_or(|result| result.status != UpdateStatus::Success) {
-                update_footer(|footer| footer.failed = false);
-                match package_manager_check(manager).await {
-                    PackageManagerCheck::Installed(version) => {
-                        set_result(AutoUpdaterResult {
-                            path: None,
-                            version: Some(version),
-                            status: UpdateStatus::Success,
-                            failure_hint: None,
-                            manager: Some(manager),
-                        });
-                        installed.store(true, Ordering::Relaxed);
-                        return;
-                    }
-                    PackageManagerCheck::Failed(message) => {
-                        crate::skills::debug_log_line(&message);
-                        failed_at = Some(Instant::now());
-                        update_footer(|footer| footer.failed = true);
-                        set_result(AutoUpdaterResult {
-                            path: None,
-                            version: None,
-                            status: UpdateStatus::InstallFailed,
-                            failure_hint: None,
-                            manager: Some(manager),
-                        });
-                    }
-                    PackageManagerCheck::Available(version) => {
-                        update_footer(|footer| footer.latest = Some(version.clone()));
-                        crate::skills::debug_log_line(&format!("PackageManagerAutoUpdater: Update available {VERSION} -> {version}"));
-                    }
-                    PackageManagerCheck::Current => update_footer(|footer| footer.latest = None),
-                }
-            }
-            tokio::time::sleep(CHECK_INTERVAL).await;
-        }
-    });
 }
 
 pub(crate) fn last_attempt() -> String {
@@ -918,11 +714,11 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_release_only_reads_installed_when_it_is_on_disk() {
-        assert_eq!(release_verdict("2.1.400", true, false), Check::NotAttempted);
-        assert_eq!(release_verdict("2.1.400", true, true), Check::Installed("2.1.400".into()));
-        assert_eq!(release_verdict(VERSION, true, true), Check::Current);
-        assert_eq!(release_verdict("2.1.400", false, false), Check::NotAttempted);
+    fn a_newer_release_requires_strict_version_ordering() {
+        assert!(newer("2.1.400", "2.1.399"));
+        assert!(!newer("2.1.400-beta", "2.1.400"));
+        assert!(!newer("2.1.400", "2.1.400"));
+        assert!(!newer("invalid", "2.1.400"));
     }
 
     #[test]
@@ -972,6 +768,8 @@ mod tests {
         );
         assert_eq!(parse_github_redirect_tag("/rrxlb/dario/releases/tag/2.1.350-rc.1?x=1"), Some("2.1.350-rc.1".to_string()));
         assert_eq!(parse_github_redirect_tag("https://github.com/rrxlb/dario/releases"), None);
+        assert_eq!(parse_github_redirect_tag("https://github.com/other/dario/releases/tag/v2.1.400"), None);
+        assert_eq!(parse_github_redirect_tag("https://example.org/rrxlb/dario/releases/tag/v2.1.400"), None);
     }
 
     #[test]

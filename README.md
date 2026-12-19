@@ -52,9 +52,17 @@ For a custom API gateway, supply `ANTHROPIC_BASE_URL` and its dedicated key or t
 
 ### Update or uninstall
 
-Self-updates are disabled by default. To update a clean checkout, run `git pull --ff-only` from the repository directory and repeat the build and local installation steps for your platform. Close running Dario sessions before replacing the binary.
+The installers accept only a local binary that you trust. They no longer download releases or honor `DARIO_REPO` or `DARIO_VERSION`. Both stage the file beside the destination before replacing it.
+
+Source builds have self-updates disabled. To update a clean checkout, run `git pull --ff-only` from the repository directory and repeat the build and local installation steps for your platform. Close running Dario sessions before replacing the binary.
 
 To remove Dario, run `sh install.sh --uninstall` on macOS or Linux, or `.\install.ps1 -Uninstall` in PowerShell from this checkout. The installer leaves profile data in place. Sign out first if you want to remove your saved login.
+
+### Signed releases
+
+Publishing is currently disabled until a fork public key and release approvals are configured. The [release checklist](scripts/release/README.md) covers the signing keys, GitHub protections and verification commands.
+
+Release builds can update only from `rrxlb/dario`. The updater checks the signed manifest before downloading the binary. It rejects a different repository, version, platform or binary name, older or equal versions, and metadata older than 30 days or more than five minutes in the future. It checks the byte count and SHA-256 digest before replacing the executable. A failed replacement leaves the existing executable in place. If Windows locks the running executable, close Dario and use the local installer.
 
 ## Hardened execution
 
@@ -199,6 +207,12 @@ Run these checks from the repository root with Bash or Git Bash. The installer t
 ```sh
 bash scripts/test-install.sh
 bash scripts/test-security.sh
+```
+
+Test release assembly with Python 3.9 or later, OpenSSL 3 and zstd on your PATH. The tests create disposable keys and small files for each platform, then verify that altered files are rejected.
+
+```sh
+python3 -B scripts/release/test_release.py
 ```
 
 Run the full Rust test suite separately.
