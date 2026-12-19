@@ -19,6 +19,8 @@ pub(crate) mod local_socket;
 #[cfg(target_os = "linux")]
 pub(crate) mod wsl;
 
+pub(crate) const NULL_DEVICE: &str = if cfg!(windows) { "\\\\.\\nul" } else { "/dev/null" };
+
 pub(crate) use home::{anthropic_config_dir, home_dir, home_string};
 pub(crate) use os::{node_arch, node_platform, os_version, platform, Platform};
 pub(crate) use proc_start::process_start;

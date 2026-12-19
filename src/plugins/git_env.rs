@@ -112,8 +112,14 @@ fn config_pins() -> BTreeMap<String, String> {
 }
 
 pub(crate) fn absolute_path(path: &str) -> String {
-    let kept: Vec<&str> = path.split(':').filter(|entry| entry.starts_with('/')).collect();
-    if kept.is_empty() { "/dev/null".into() } else { kept.join(":") }
+    // Only search absolute directories. Windows uses semicolons as
+    // separators and colons inside drive prefixes.
+    let directories = std::env::split_paths(path).filter(|entry| entry.is_absolute());
+    std::env::join_paths(directories)
+        .ok()
+        .and_then(|joined| joined.into_string().ok())
+        .filter(|joined| !joined.is_empty())
+        .unwrap_or_else(|| crate::platform::NULL_DEVICE.to_string())
 }
 
 #[derive(Clone, Debug, Default)]
@@ -787,10 +793,19 @@ mod tests {
         assert!(git.in_checkout_args.windows(2).any(|args| args == ["-c", "init.templateDir="]));
     }
 
+    #[cfg(unix)]
     #[test]
     fn path_keeps_absolute_entries() {
         assert_eq!(absolute_path("/usr/bin:bin::/bin"), "/usr/bin:/bin");
         assert_eq!(absolute_path("bin:."), "/dev/null");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn path_keeps_absolute_entries() {
+        let input = r#""C:\Program Files\Git\usr\bin";bin;;D:relative;\rooted;.;D:\tools"#;
+        assert_eq!(absolute_path(input), r"C:\Program Files\Git\usr\bin;D:\tools");
+        assert_eq!(absolute_path(r"bin;.;C:relative;;\rooted"), crate::platform::NULL_DEVICE);
     }
 
     #[cfg(unix)]

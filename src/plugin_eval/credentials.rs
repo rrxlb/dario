@@ -520,7 +520,7 @@ pub(crate) fn pointer_refusal(why: &str) -> Refusal {
     )
 }
 
-pub(crate) const NULL_DEVICE: &str = if cfg!(windows) { "\\\\.\\nul" } else { "/dev/null" };
+pub(crate) use crate::platform::NULL_DEVICE;
 
 #[cfg(unix)]
 fn is_null_device(meta: &std::fs::Metadata) -> bool {

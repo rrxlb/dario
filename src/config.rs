@@ -7261,6 +7261,9 @@ mod global_root_shared_tests {
         }
         let dir = std::env::temp_dir().join(format!("global-root-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
+        // Use the same physical path for HOME and getcwd() when the temp
+        // directory is a symlink, as with /var on macOS.
+        let dir = crate::platform::canonicalize(&dir).unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", &format!("config::global_root_shared_tests::{name}"), "--include-ignored", "--nocapture"])
             .env_clear()

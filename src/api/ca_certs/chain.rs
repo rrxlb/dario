@@ -524,9 +524,18 @@ mod tests {
         let with_renewed = format!("{root}{renewed}{ec}");
         let kept = drop_unchained(&with_renewed, false);
         assert_eq!(kept.text, with_renewed, "the old root signed it, so the list holds its signer");
-        let alone = format!("{ec}{renewed}");
-        let dropped = drop_unchained(&alone, false);
-        assert_eq!(dropped.text, format!("{ec}\n"));
+        // Only the PEM block is removed. Its trailing line ending belongs
+        // to the surrounding file and must survive byte for byte.
+        let renewed = renewed.trim_end_matches(['\r', '\n']);
+        let drop_with = |ending: &str| {
+            let dropped = drop_unchained(&format!("{ec}{renewed}{ending}"), false);
+            assert_eq!(dropped.text, format!("{ec}{ending}"));
+            assert_eq!(dropped.count, 1);
+            dropped
+        };
+        drop_with("\r\n");
+        drop_with("");
+        let dropped = drop_with("\n");
         assert_eq!(dropped.self_named.len(), 1);
         assert!(dropped.self_named[0].contains(':') && dropped.self_named[0].len() == 95, "{}", dropped.self_named[0]);
         assert!(dropped.log.iter().any(|line| line.starts_with("CA certs: Dropped the certificate with SHA-256 fingerprint ") && line.contains("\"CN=Test Root\"")), "{:?}", dropped.log);

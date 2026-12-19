@@ -32692,6 +32692,19 @@ mod hunt2_fix_tests {
     #[tokio::test]
     async fn reader_forbidden_reply_keeps_the_prompt_last_without_enabling_login_replay() {
         use crate::terminal_io::screen_reader;
+
+        // Transcript failure notices are process-wide. Session tests deliberately
+        // fail writes, which would add an unrelated warning below this prompt.
+        const CHILD: &str = "DARIO_TEST_READER_FORBIDDEN_REPLY";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(CHILD, "1")
+                .output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
+            return;
+        }
         let (mut app, cwd) = app();
         app.fullscreen = false;
         app.mode = Mode::Auto;
