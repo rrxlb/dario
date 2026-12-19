@@ -66,6 +66,12 @@ impl Fence {
                 fence.exclude.extend(listed(permissions, "workingDirectoriesExclude"));
             }
         }
+        if crate::execution_policy::hardened() {
+            fence.reads = true;
+            fence.file_tool_reads = true;
+            fence.writes = true;
+            fence.exempt.clear();
+        }
         fence
     }
 

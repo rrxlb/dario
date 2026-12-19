@@ -150,6 +150,9 @@ fn send(input: &mpsc::UnboundedSender<Vec<u8>>, msg: &ToChild) -> std::io::Resul
     input.send(data).map_err(std::io::Error::other)
 }
 pub(super) fn spawn_child(probe: bool) -> std::io::Result<Child> {
+    if crate::execution_policy::hardened() {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "Dario requires a sandboxed Code Mode realm."));
+    }
     let mut command = crate::platform::command_async(std::env::current_exe()?);
     command.env_clear().stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
     #[cfg(not(test))]
@@ -393,6 +396,9 @@ pub(super) async fn checked(child: &mut Child) -> bool {
 }
 
 pub fn self_check() -> bool {
+    if crate::execution_policy::hardened() {
+        return false;
+    }
     *CHECK.get_or_init(|| {
         let Ok(exe) = std::env::current_exe() else { return false };
         let Ok(mut child) = crate::platform::command(exe)

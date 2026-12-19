@@ -1353,6 +1353,20 @@ impl PermissionPolicy {
     }
 
     fn judge_inner(&self, cwd: &Path, tool: &str, input: &Value, host: bool, hook: bool) -> Verdict {
+        if crate::execution_policy::hardened() {
+            let target = if edits(tool) {
+                edit_target(input).map(std::borrow::Cow::Borrowed)
+            } else {
+                read_target(cwd, tool, input)
+            };
+            if let Some(reason) = target.and_then(|raw| crate::execution_policy::file_refusal(&resolve(cwd, &raw), &self.roots())) {
+                return Verdict::Deny(Denial {
+                    message: reason.into(), code: "executionPolicy", kind: "permission-rule",
+                    reason_type: Some("safetyCheck"), reason: Some(reason.into()),
+                    transcript_reason_type: None, stream_reason_type: None, hook_source: None,
+                });
+            }
+        }
         let host = host && tool != "DesignSync";
         let can_prompt = self.interactive || ((host || hook) && self.mode != Mode::DontAsk);
         let file = file_rules::FileRulePath::new(cwd, &self.root, &self.additional_dirs, tool, input);

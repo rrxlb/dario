@@ -96,6 +96,11 @@ fn declared_modules() -> Vec<Declared> {
 }
 
 pub(crate) fn enabled() -> bool {
+    // The module host exposes process, network and file APIs independently
+    // of the tool permission checks. Declarative grants never cover those.
+    if crate::execution_policy::hardened() {
+        return false;
+    }
     let truthy = |name: &str| std::env::var(name).is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
     let safe = truthy("CLAUDE_CODE_SAFE_MODE") || crate::argv::args().any(|arg| arg == "--safe-mode");
     let serve_child = std::env::var_os("CLAUDE_CODE_MCP_SERVE_CHILD").is_some_and(|value| !value.is_empty());

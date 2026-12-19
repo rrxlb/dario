@@ -39,6 +39,8 @@ cargo test --locked --bin claude "$@" \
   permissions::write_guard::tests::claude_folder_and_settings_are_guarded_but_worktrees_are_not \
   sandbox::tests::the_known_credential_stores_stay_hidden_unless_a_trusted_preset_turns_the_list_off \
   mcp::task_store::tests::redirected_task_records_are_refused \
+  sandbox::network::tests::the_deny_list_wins_and_strict_mode_never_asks \
+  execution_policy:: \
   keychain:: \
   mcp_oauth:: \
   oauth::tests:: \

@@ -545,6 +545,9 @@ pub(crate) fn cwd() -> PathBuf {
 }
 
 pub(crate) fn enabled_plugin_bin_paths() -> Vec<PathBuf> {
+    if crate::execution_policy::hardened() {
+        return Vec::new();
+    }
     let mut out: Vec<PathBuf> = Vec::new();
     for (_, root, _) in crate::skills::installed_plugins_with_ids(&cwd()) {
         let bin = root.join("bin");
@@ -4747,6 +4750,9 @@ fn run_command_source(source: &Value) -> std::result::Result<(PathBuf, Option<St
     let timeout = source.get("timeout").and_then(Value::as_u64).unwrap_or(COMMAND_TIMEOUT_SECS);
     let shown = display_text(command, 200);
     let fail = |message: String| (message, "error_unknown");
+    if crate::execution_policy::hardened() {
+        return Err(fail("Command-based plugin installs are disabled by Dario's execution policy.".into()));
+    }
     let mut process = crate::platform::shell::node_shell(command);
     process
         .current_dir(crate::platform::home_dir().unwrap_or_else(|| PathBuf::from("/")))

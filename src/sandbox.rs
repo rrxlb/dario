@@ -160,9 +160,21 @@ fn credential_store_names() -> impl Iterator<Item = PathBuf> {
         .chain([standard.join(".device-keys.json")])
 }
 
-fn credential_store_paths() -> Vec<PathBuf> {
+pub(crate) fn credential_store_paths() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
-    for path in credential_store_names() {
+    let home = home_dir();
+    let protected = [
+        ".kube", ".netrc", ".npmrc", ".git-credentials", ".docker/config.json",
+        ".mozilla/firefox", ".config/google-chrome", ".config/chromium", ".config/BraveSoftware",
+        "Library/Application Support/Google/Chrome", "Library/Application Support/Firefox",
+        "Library/Application Support/Microsoft Edge", "Library/Safari", "Library/Keychains",
+        "AppData/Local/Google/Chrome/User Data", "AppData/Local/Microsoft/Edge/User Data",
+        "AppData/Roaming/Mozilla/Firefox",
+    ];
+    let extra = crate::execution_policy::hardened().then(|| {
+        protected.into_iter().map(|entry| home.join(entry)).chain(std::iter::once(crate::config::config_dir()))
+    }).into_iter().flatten();
+    for path in credential_store_names().chain(extra) {
         let real = resolve(&path);
         for spelling in [path, real] {
             if !out.contains(&spelling) {
@@ -198,6 +210,9 @@ pub(crate) fn credential_stores(policy: &Policy) -> Option<CredentialStores> {
     // Keep the store masked. The same vetted exceptions as for denyRead
     // reopen the store itself or a child, never an ancestor's whole subtree.
     let denies = credential_store_paths();
+    if crate::execution_policy::hardened() {
+        return Some(CredentialStores { denies, readable: Vec::new() });
+    }
     let mut names: Vec<OsString> = SSH_READABLE.iter().map(OsString::from).collect();
     if let Ok(entries) = std::fs::read_dir(&ssh) {
         let mut keys: Vec<OsString> = entries.filter_map(Result::ok).map(|entry| entry.file_name()).filter(|name| name.to_string_lossy().ends_with(".pub")).collect();
@@ -465,6 +480,10 @@ pub(crate) fn auto_allow_default() -> bool {
 
 impl Policy {
     pub fn from_tiers(tiers: &[(String, Value)]) -> Policy {
+        Self::parse_tiers(tiers, crate::execution_policy::hardened())
+    }
+
+    fn parse_tiers(tiers: &[(String, Value)], hardened: bool) -> Policy {
         let mut policy = Policy::default();
         let mut enabled = Strictest::default();
         let mut auto_allow = Strictest::default();
@@ -479,7 +498,7 @@ impl Policy {
         let mut allow_git_config = false;
         let mut fail_if_unavailable = false;
         let trusted = |source: &str| matches!(source, "userSettings" | "flagSettings" | "policySettings");
-        policy.strict_allowlist = tiers.iter().any(|(source, settings)| trusted(source) && settings.pointer("/sandbox/network/strictAllowlist") == Some(&Value::Bool(true)));
+        policy.strict_allowlist = hardened || tiers.iter().any(|(source, settings)| trusted(source) && settings.pointer("/sandbox/network/strictAllowlist") == Some(&Value::Bool(true)));
         policy.allow_new_repositories = tiers.iter().rev()
             .filter(|(source, _)| trusted(source))
             .find_map(|(_, settings)| settings.pointer("/sandbox/allowNewRepositories")) == Some(&Value::Bool(true));
@@ -488,7 +507,7 @@ impl Policy {
         policy.block_reads = tiers.iter().any(|(_, settings)| settings.pointer("/permissions/blockReadsOutsideWorkingDirectories") == Some(&Value::Bool(true)));
         let managed_excluded_only =
             tiers.iter().any(|(source, settings)| source == "policySettings" && settings.pointer("/sandbox/allowManagedExcludedCommandsOnly") == Some(&Value::Bool(true)));
-        let unsandboxed_forbidden = tiers.iter().any(|(source, settings)| {
+        let unsandboxed_forbidden = hardened || tiers.iter().any(|(source, settings)| {
             matches!(source.as_str(), "policySettings" | "flagSettings") && settings.pointer("/sandbox/allowUnsandboxedCommands") == Some(&Value::Bool(false))
         }) || managed_only;
         let excluded_from = |source: &str| {
@@ -725,6 +744,33 @@ impl Policy {
         policy.managed_domains_only = managed_only;
         policy.hide_credential_stores = hide_stores;
         policy.denies_on_another_host = std::mem::take(&mut hosts.dropped);
+        if hardened {
+            // A repository can add restrictions, never grant an exception.
+            policy.enabled = true;
+            policy.fail_if_unavailable = true;
+            policy.allow_unsandboxed = false;
+            policy.auto_allow_bash = false;
+            policy.excluded.clear();
+            policy.block_reads = true;
+            policy.filesystem_disabled = false;
+            policy.hide_credential_stores = true;
+            policy.allow_git_config = false;
+            policy.allow_new_repositories = false;
+            policy.allow_read.clear();
+            policy.allow_write.clear();
+            policy.repo_allow_read.clear();
+            policy.repo_allow_write.clear();
+            policy.weaker_network_isolation = false;
+            policy.weaker_nested = false;
+            policy.allow_nested_userns = false;
+            policy.allow_apple_events = false;
+            policy.allow_all_unix_sockets = false;
+            policy.allow_local_binding = false;
+            policy.allow_unix_sockets.clear();
+            policy.allow_mach_lookup.clear();
+            policy.http_proxy_port = None;
+            policy.socks_proxy_port = None;
+        }
         policy
     }
 
@@ -811,6 +857,9 @@ impl Policy {
             });
         }
         let allowed: Vec<String> = self.allowed_domains.iter().filter(|entry| network::valid_allowed_entry(entry)).cloned().collect();
+        if self.strict_allowlist && !covered(&allowed) {
+            return Some(format!("{host}:{port} is not in sandbox.network.allowedDomains"));
+        }
         (self.managed_domains_only && !covered(&allowed))
             .then(|| format!("sandbox.network.allowManagedDomainsOnly is set and {host} is not in the policy allowlist"))
     }
@@ -833,6 +882,9 @@ impl Policy {
     }
 
     pub(crate) fn set_proxy_env(&self, command: &mut tokio::process::Command, script: &str) -> String {
+        if crate::execution_policy::hardened() {
+            crate::execution_policy::scrub_child(command);
+        }
         let bridged = self.backend() == Backend::Bubblewrap;
         let endpoints = self.network_endpoints().filter(|_| !bridged || matches!(self.linux_bridge(), Some(Ok(_))));
         let id = if crate::config::growthbook_safe_gate("tengu_glittery_frost", true) {
@@ -849,7 +901,7 @@ impl Policy {
         });
         if endpoints.is_some() || self.allow_local_binding {
             let withheld = self.credential_env.iter().any(|name| name == "JAVA_TOOL_OPTIONS");
-            let inherited = if withheld { None } else { crate::env_registry::env_str("JAVA_TOOL_OPTIONS") };
+            let inherited = if withheld || crate::execution_policy::hardened() { None } else { crate::env_registry::env_str("JAVA_TOOL_OPTIONS") };
             let mut options = java_tool_options(inherited.as_deref());
             if endpoints.is_some() {
                 if let Some(jar) = self.java_agent() {
@@ -1045,6 +1097,9 @@ fn bridged_environment(host: &proxy::Endpoints, id: &str) -> Vec<(String, String
 
 pub fn confine(policy: &Policy, cwd: &Path, roots: &[PathBuf], command: &str, disable_sandbox: bool, keep: bool) -> Confinement {
     static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if crate::execution_policy::hardened() && (disable_sandbox || command.trim().is_empty() || !policy.enabled) {
+        return Confinement::Refused("Dario requires a nonempty command and an active sandbox. Sandbox bypass is disabled.");
+    }
     let forced = scrub::sandbox_forced();
     let closed = !policy.allow_unsandboxed || unsandboxed_commands_disabled();
     if (policy.enabled || forced) && !policy.available() && (forced || eval_confined() || unsandboxed_commands_disabled() || keep || !excluded(policy, command)) {
@@ -1065,9 +1120,46 @@ pub fn confine(policy: &Policy, cwd: &Path, roots: &[PathBuf], command: &str, di
         }
     }
     if !policy.active() {
+        if crate::execution_policy::hardened() {
+            return Confinement::Refused("Dario requires an active sandbox.");
+        }
         return Confinement::Unsandboxed { by_request: false };
     }
-    let plan = if keep { Plan::Confined } else { policy.planned(command, disable_sandbox) };
+    let mut hardened;
+    let policy = if crate::execution_policy::hardened() {
+        let Ok(temp) = crate::temp_root::ensure() else {
+            return Confinement::Refused("Dario could not create a private temporary directory.");
+        };
+        let scratch = crate::execution_policy::scratch_dir();
+        if std::fs::create_dir_all(&scratch).is_err() || crate::temp_root::verify(&scratch).is_err() {
+            return Confinement::Refused("Dario could not verify the sandbox temporary directory.");
+        }
+        if !roots.is_empty() && crate::execution_policy::file_refusal(cwd, roots).is_some() {
+            return Confinement::Refused("Dario requires the command to run inside an approved workspace.");
+        }
+        let mut work = Vec::new();
+        for dir in std::iter::once(cwd).chain(roots.iter().map(PathBuf::as_path)) {
+            let Ok(dir) = crate::platform::canonicalize(dir) else {
+                return Confinement::Refused("Dario could not resolve a working directory.");
+            };
+            if dir.parent().is_none() || home_dir().starts_with(&dir) || temp.starts_with(&dir)
+                || crate::execution_policy::file_refusal(&dir, std::slice::from_ref(&dir)).is_some()
+            {
+                return Confinement::Refused("Run the command from a project directory outside credential stores, not a home or system root.");
+            }
+            work.push(dir);
+        }
+        hardened = policy.clone();
+        match crate::execution_policy::workspace_masks(&work) {
+            Ok(masks) => {
+                hardened.deny_write.extend(masks.iter().cloned());
+                hardened.deny_read.extend(masks);
+            }
+            Err(reason) => return Confinement::Refused(reason),
+        }
+        &hardened
+    } else { policy };
+    let plan = if keep || crate::execution_policy::hardened() { Plan::Confined } else { policy.planned(command, disable_sandbox) };
     match plan {
         Plan::ByRequest => Confinement::Unsandboxed { by_request: true },
         Plan::Unconfined => Confinement::Unsandboxed { by_request: false },
@@ -1079,6 +1171,8 @@ pub fn confine(policy: &Policy, cwd: &Path, roots: &[PathBuf], command: &str, di
                 }
                 Confinement::Sandboxed(wrap)
             }
+            Ok(None) if closed || forced || policy.fail_if_unavailable =>
+                Confinement::Refused("Dario could not establish the required sandbox."),
             Ok(None) => Confinement::Unsandboxed { by_request: false },
             Err(reason) => Confinement::Refused(reason),
         },
@@ -1417,6 +1511,10 @@ fn write_grants(policy: &Policy, cwd: &Path, roots: &[PathBuf]) -> Vec<PathBuf> 
         if !vet.withholds(grant_vet::List::AllowWrite, entry, &path) {
             out.push(path);
         }
+    }
+    if crate::execution_policy::hardened() {
+        out.push(crate::execution_policy::scratch_dir());
+        return out;
     }
     // `$TMPDIR` and the shared temp root, canonicalized (`/private/var/...`).
     out.push(std::env::temp_dir());
@@ -1922,7 +2020,20 @@ pub fn seatbelt_profile(policy: &Policy, cwd: &Path, roots: &[PathBuf], tag: &st
     if policy.filesystem_disabled {
         lines.push("(allow file-read*)".to_string());
     } else {
-        lines.push("(allow file-read*)".to_string());
+        if crate::execution_policy::hardened() {
+            // System runtimes and verified work roots, without a blanket
+            // read grant for unrelated user files or the shared temp tree.
+            lines.push("(allow file-read-metadata (vnode-type DIRECTORY))".into());
+            for dir in ["/System", "/usr", "/bin", "/sbin", "/Library/Apple", "/Library/Developer",
+                        "/Applications/Xcode.app", "/opt/homebrew", "/private/etc", "/dev"] {
+                lines.push(format!("(allow file-read* (subpath {}))", quote(dir)));
+            }
+            for root in write_roots(policy, cwd, roots) {
+                lines.push(format!("(allow file-read* (subpath {}))", quote(&root.to_string_lossy())));
+            }
+        } else {
+            lines.push("(allow file-read*)".to_string());
+        }
         let withheld = !policy.repo_allow_read.is_empty() && policy.repo_grants_withheld(cwd, roots);
         let fence = read_fence::plan(policy, cwd, roots).unwrap_or_default();
         let vet = GrantVet::new(policy, cwd, roots, policy.allow_write.iter().map(|entry| expand(entry, cwd)).collect());
@@ -2122,7 +2233,11 @@ fn bubblewrap_argv(policy: &Policy, cwd: &Path, roots: &[PathBuf], scrubbed: Opt
                 bind(&mut argv, "--ro-bind", path);
             }
         }
-        let mut write: Vec<PathBuf> = scrubbed.map(|lists| lists.allow_write.iter().map(PathBuf::from).collect()).unwrap_or_default();
+        let mut write: Vec<PathBuf> = if crate::execution_policy::hardened() {
+            Vec::new()
+        } else {
+            scrubbed.map(|lists| lists.allow_write.iter().map(PathBuf::from).collect()).unwrap_or_default()
+        };
         write.extend(write_roots(policy, cwd, roots));
         let (masks, reopened) = linux_read_masks(policy, cwd, roots, scrubbed);
         let hidden = |path: &Path| masks.iter().any(|mask| path.starts_with(mask));

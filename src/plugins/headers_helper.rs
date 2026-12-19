@@ -9,6 +9,9 @@ const TIMEOUT: Duration = Duration::from_millis(10_000);
 const MAX_BUFFER: usize = 1_000_000;
 
 pub(crate) fn run(command: &str, scrub: bool, env: &[(&str, &str)]) -> Result<BTreeMap<String, String>, &'static str> {
+    if crate::execution_policy::hardened() {
+        return Err("Plugin header commands are disabled by Dario's execution policy.");
+    }
     let cwd = super::cwd();
     let mut child = crate::platform::shell::node_shell(command);
     child.current_dir(&cwd);

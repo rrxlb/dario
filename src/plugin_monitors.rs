@@ -217,6 +217,9 @@ fn arm_in_background(when: When) {
 }
 
 fn enabled_plugins(cwd: &Path) -> Vec<(String, PathBuf, String, Value)> {
+    if crate::execution_policy::hardened() {
+        return Vec::new();
+    }
     let manifest_of = |root: &Path| {
         std::fs::read_to_string(root.join(".claude-plugin").join("plugin.json"))
             .ok()

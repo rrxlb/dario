@@ -123,6 +123,7 @@ mod bg;
 mod bg_argv;
 mod bg_env;
 mod env_registry;
+mod execution_policy;
 mod bg_host;
 mod bg_rv;
 mod autonomous_loop;
@@ -2287,6 +2288,7 @@ fn check_unknown_options(args: &[String]) -> Option<String> {
 }
 
 fn main() {
+    execution_policy::initialize();
     argv::take_claimed();
     // OSC 7577: the terminal's resume token leaves the environment while
     // the process has one thread, so nothing it starts in any mode (shells,

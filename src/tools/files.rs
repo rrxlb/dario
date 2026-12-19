@@ -306,6 +306,9 @@ async fn read_with_pdf_artifacts(
     };
     let (offset, limit) = read_range(&input);
     let path = rt.resolve_path(raw);
+    if let Some(reason) = crate::execution_policy::tool_refusal(&rt, &path) {
+        return ToolOutput::err(reason);
+    }
     crate::nested_memory::note_read(crate::nested_memory::key_of(&rt), &path);
 
     if let Some(kind) = super::device_paths::classify_spellings(&path) {
@@ -577,6 +580,9 @@ pub(crate) fn read_mention(
     range: Option<(i64, i64)>,
     budget: &mut u64,
 ) -> Option<MentionRead> {
+    if crate::execution_policy::tool_refusal(rt, path).is_some() {
+        return None;
+    }
     use std::io::Read;
     use crate::platform::OpenOptionsExt;
 

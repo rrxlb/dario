@@ -319,8 +319,9 @@ pub fn decide(rules: &Rules, host: &str, port: u16, command_allowed: &[String], 
             return Verdict::Deny(denied_reason(rules, entry));
         }
     }
-    let session: Vec<String> = session_allowed.iter().cloned().collect();
-    for entry in rules.allowed_domains.iter().chain(session.iter()) {
+    // A previous prompt approval must not widen a subsequently locked policy.
+    let session = session_allowed.iter().filter(|_| !rules.strict_allowlist);
+    for entry in rules.allowed_domains.iter().chain(session) {
         if entry_matches(&canonical, port, entry) {
             crate::skills::debug_log_line(&format!("Allowed by config rule: {host}:{port}"));
             return Verdict::Allow;
@@ -451,6 +452,8 @@ mod tests {
         assert_eq!(decide(&rules, "example.com", 443, &[], &none), Verdict::Ask);
         let strict = Rules { strict_allowlist: true, ..rules };
         assert_eq!(decide(&strict, "example.com", 443, &[], &none), Verdict::Deny(NOT_ON_ALLOW_LIST.into()));
+        let session = HashSet::from(["example.com".to_owned()]);
+        assert_eq!(decide(&strict, "example.com", 443, &[], &session), Verdict::Deny(NOT_ON_ALLOW_LIST.into()));
     }
 
     #[test]

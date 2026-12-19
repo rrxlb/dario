@@ -1051,6 +1051,9 @@ pub fn load_settings(
             let Ok(text) = std::fs::read_to_string(&p) else { continue };
             let keys = settings_guards::folder_keys_from(source, project_is_user_file);
             let withhold = |value: &mut Value| {
+                if crate::execution_policy::hardened() {
+                    crate::execution_policy::restrict_project(value);
+                }
                 settings_guards::withhold_folder_keys(source, keys, value, user_default_mode.as_ref(), source_enabled("user"));
             };
             let Some((mut s, mut value)) = read_checked(&p.display().to_string(), &text, &mut file_errors, withhold) else {

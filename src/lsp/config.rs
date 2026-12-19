@@ -369,6 +369,9 @@ fn resolve_server(
 }
 
 pub(crate) fn load(cwd: &Path) -> Loaded {
+    if crate::execution_policy::hardened() {
+        return Loaded { servers: IndexMap::new(), load_failed: false };
+    }
     let project = cwd.to_string_lossy().into_owned();
     let mut servers = IndexMap::new();
     let mut load_failed = false;

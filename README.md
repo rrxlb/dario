@@ -56,6 +56,62 @@ Self-updates are disabled by default. To update a clean checkout, run `git pull 
 
 To remove Dario, run `sh install.sh --uninstall` on macOS or Linux, or `.\install.ps1 -Uninstall` in PowerShell from this checkout. The installer leaves profile data in place. Sign out first if you want to remove your saved login.
 
+## Hardened execution
+
+Dario starts in hardened mode. Launch it from the project directory and use `--add-dir` only for other directories you trust. File tools check the requested path and its resolved destination, including the parent of a new file. The workspace boundary and protected paths apply even in `bypassPermissions` mode.
+
+| Platform | Agent shell commands and local MCP servers |
+| --- | --- |
+| Linux | Requires working user namespaces, Bubblewrap (`bwrap`) and `socat`. On Debian or Ubuntu, install the `bubblewrap` and `socat` packages. |
+| macOS | Requires a working `sandbox-exec` backend. |
+| Native Windows | Local command execution is refused. Direct file tools still work. Use a Linux installation inside WSL if its sandbox prerequisites are available. |
+
+Shell commands still go through permission checks. Dario refuses sandbox bypass requests and skips shell startup snapshots. It passes a small set of environment variables to sandboxed processes. Keep tokens out of command arguments.
+
+Dario protects credential directories, common browser databases, shell startup files, `.dario`, `.claude`, `.mcp.json`, `.env` and `.env.*`. Before launching a command it scans the workspace to mask existing sensitive entries. An unreadable directory, more than 250,000 entries or more than 1,024 masks stops the launch. Use a smaller project root if necessary. Masks describe the filesystem at launch. Keep secrets outside the workspace, especially while a command is running.
+
+### Grant network access
+
+For example, merge this into your **user** settings at `~/.dario/settings.json` to allow the listed HTTPS destination for WebFetch and the sandbox proxy. Project settings cannot widen this list. Denials take precedence. These settings govern tool traffic separately from model requests and sign-in.
+
+```json
+{
+  "sandbox": {
+    "network": {
+      "allowedDomains": ["docs.example.org:443"]
+    }
+  }
+}
+```
+
+### Approve extensions at launch
+
+Hardened mode accepts declarative plugins only. Enable the plugin in your user settings and review its `.claude-plugin/plugin.json`. The only supported `permissions` value is the object shown under the plugin ID below. The ID and declaration must match the approval. Missing, changed or unsupported permissions prevent loading. Project and plugin skills cannot preapprove tools. Inline shell substitutions, plugin modules, plugin executable paths, plugin language servers, Code Mode and project or plugin hooks are disabled. Treat user, command-line and managed hooks as trusted host code.
+
+These examples use a POSIX shell. Replace the examples with reviewed IDs and destinations. Omit either variable to keep the corresponding extensions disabled.
+
+```sh
+DARIO_PLUGIN_PERMISSIONS='{"example@market":{"filesystem":["workspace:read"],"network":[],"credentials":[],"shell":false}}' \
+DARIO_MCP_SERVERS='{"docs":"https://docs.example.org/mcp","local":["/usr/bin/example-server","serve"]}' \
+dario
+```
+
+MCP approvals must match the configured server name and exact HTTPS endpoint or absolute program path and arguments. HTTPS endpoints also need network approval. Redirects, custom headers, header helpers, environment overrides and plugin launchers are refused. Use a trusted, separately installed executable. Replacing a binary at the same path does not invalidate the approval.
+
+### Compatibility mode
+
+For a trusted project that requires legacy execution, run `DARIO_SECURITY_MODE=compatibility dario` in a POSIX shell. In PowerShell, use a temporary process environment as shown below. Compatibility mode can allow unsandboxed commands and restores legacy extension permissions. Avoid setting it globally.
+
+```powershell
+$previous = $env:DARIO_SECURITY_MODE
+try {
+    $env:DARIO_SECURITY_MODE = 'compatibility'
+    dario
+} finally {
+    $env:DARIO_SECURITY_MODE = $previous
+}
+```
+
 ## What is included
 
 - Interactive and fullscreen terminal UI, prompt history search, `/diff`, `/compact`, `/rewind`, `/agents`, `/workflows`, `/mcp`, `/plugin`, `/schedule`, `/config`, and screen-reader mode.
@@ -109,7 +165,7 @@ Peak RSS during live Computer Use sessions sits around 98 to 113 MiB, compared t
 
 ## Testing
 
-Run these checks from the repository root with Bash or Git Bash. The installer test uses a temporary directory and leaves your PATH alone. On Windows it requires PowerShell 7 (`pwsh.exe`). The security regression suite uses a temporary profile. It covers credential routing, storage failures, redirects, SDK log redaction and release verification.
+Run these checks from the repository root with Bash or Git Bash. The installer test uses a temporary directory and leaves your PATH alone. On Windows it requires PowerShell 7 (`pwsh.exe`). The security regression suite uses a temporary profile. It covers launch policy, workspace boundaries, plugin and MCP approvals, credential routing, storage failures, redirects, SDK log redaction and release verification.
 
 ```sh
 bash scripts/test-install.sh

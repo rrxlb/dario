@@ -721,6 +721,9 @@ fn kept_by_check(tool_use_id: &str, command: &str, disable_sandbox: bool, typed:
 }
 
 fn session_env_files() -> Vec<PathBuf> {
+    if crate::execution_policy::hardened() {
+        return Vec::new();
+    }
     let session = std::env::var("CLAUDE_SESSION_ID").unwrap_or_default();
     if session.is_empty() {
         return Vec::new();
@@ -769,6 +772,9 @@ pub fn prewarm_shell_snapshot() {
 }
 
 fn shell_snapshot() -> Option<PathBuf> {
+    if crate::execution_policy::hardened() {
+        return None;
+    }
     let mut held = SNAPSHOT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut bins = None;
     if PLUGIN_BIN_CHECK_OWED.swap(false, std::sync::atomic::Ordering::SeqCst) {
@@ -1728,7 +1734,12 @@ async fn execute_with_background_policy(
         None
     };
 
-    let stamp = rt.project_dir.join(format!(".bash-cwd-{tool_use_id}"));
+    let stamp = if crate::execution_policy::hardened() {
+        // The session data directory stays outside the sandbox.
+        crate::execution_policy::scratch_dir().join(format!(".bash-cwd-{}", uuid::Uuid::new_v4()))
+    } else {
+        rt.project_dir.join(format!(".bash-cwd-{tool_use_id}"))
+    };
     let disable_sandbox = input.get("dangerouslyDisableSandbox").and_then(Value::as_bool) == Some(true);
     let (keep_sandbox, kept_note) = kept_by_check(tool_use_id, command, disable_sandbox, typed);
     // A served host's `sleepWatch` (Linux, bash, unsandboxed): the one long
@@ -2195,7 +2206,9 @@ async fn execute_with_background_policy(
             reset_cwd(&rt);
         } else {
             let roots = rt.policy.lock().unwrap().roots();
-            if crate::permissions::dir_inside_dirs(&dir, &roots) {
+            if crate::permissions::dir_inside_dirs(&dir, &roots)
+                && crate::execution_policy::file_refusal(&dir, &roots).is_none()
+            {
                 let before = rt.cwd();
                 rt.set_cwd(dir.clone());
                 rt.policy.lock().unwrap().cwd = dir.clone();

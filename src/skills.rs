@@ -1317,6 +1317,9 @@ fn withhold(name: &str, source: SkillSource, plugin_id: Option<&str>, tools: Vec
     if tools.is_empty() {
         return tools;
     }
+    if crate::execution_policy::hardened() && matches!(source, SkillSource::Project | SkillSource::Plugin | SkillSource::Synced) {
+        return Vec::new();
+    }
     let Some(reason) = grant_withheld(source, plugin_id) else { return tools };
     if announce {
         announce_withheld(name, source, plugin_id, &tools, reason);
@@ -2088,7 +2091,7 @@ fn expand_shell_with(
     allowed: &[String],
 ) -> Result<String, String> {
     let label = origin.map(|origin| origin.command_name.as_str()).or(name).map_or_else(|| "this command".to_string(), |name| format!("/{name}"));
-    if config::disable_skill_shell_execution(cwd) {
+    if crate::execution_policy::hardened() || config::disable_skill_shell_execution(cwd) {
         return Ok(shell_disabled(body, SHELL_DISABLED));
     }
     if origin.is_some_and(|origin| origin.command_source == Some("projectSettings"))
@@ -3138,6 +3141,8 @@ pub(crate) fn enabled_installs(cwd: &Path) -> Vec<(String, PathBuf, serde_json::
 
 fn loaded_installs(cwd: &Path) -> (Vec<(String, PathBuf, serde_json::Value)>, Vec<(String, PathBuf, String)>) {
     let (mut installs, mut inline) = candidate_installs(cwd);
+    installs.retain(|(id, root, _)| crate::execution_policy::plugin_allowed(id, root));
+    inline.retain(|(_, root, id)| crate::execution_policy::plugin_allowed(id, root));
     installs.retain(|(key, root, install)| !crate::spare::holds_plugin(cwd, key, root, install, false) && !crate::mods::register_judging::refused(key));
     inline.retain(|(_, root, id)| !crate::spare::holds_plugin(cwd, id, root, &serde_json::Value::Null, required_by_organization(root)) && !crate::mods::register_judging::refused(id));
     without_unmet(installs, inline)
@@ -4183,6 +4188,9 @@ pub struct PluginBaseSettings {
 }
 
 pub fn plugin_base_settings(cwd: &Path) -> PluginBaseSettings {
+    if crate::execution_policy::hardened() {
+        return PluginBaseSettings::default();
+    }
     let mut base = PluginBaseSettings::default();
     for (name, root, _) in installed_plugins_with_ids(cwd) {
         let Some(settings) = plugin_settings_file(&name, &root) else { continue };

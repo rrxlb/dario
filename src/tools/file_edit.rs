@@ -200,6 +200,9 @@ pub async fn write(rt: Arc<Runtime>, input: Value) -> ToolOutput {
         return ToolOutput::err("content is required");
     };
     let path = rt.resolve_path(raw);
+    if let Some(reason) = crate::execution_policy::tool_refusal(&rt, &path) {
+        return ToolOutput::err(reason);
+    }
     if rt.depth > 0 && is_report_file(&path) {
         return ToolOutput::err("Subagents should return findings as text, not write report files. Include this content in your final response instead.");
     }
@@ -384,6 +387,9 @@ pub async fn edit(rt: Arc<Runtime>, input: Value) -> ToolOutput {
     };
     let replace_all = input.get("replace_all").and_then(|v| v.as_bool()).unwrap_or(false);
     let path = rt.resolve_path(raw);
+    if let Some(reason) = crate::execution_policy::tool_refusal(&rt, &path) {
+        return ToolOutput::err(reason);
+    }
     match apply_edit(&rt, &path, old_string, new_string, replace_all).await {
         Ok((plan, in_context)) => {
             let original = plan.file.map(|file| file.content).unwrap_or_default();
@@ -822,6 +828,9 @@ pub async fn notebook_edit(rt: Arc<Runtime>, input: Value) -> ToolOutput {
         return ToolOutput::err("new_source is required");
     };
     let path = rt.resolve_path(raw);
+    if let Some(reason) = crate::execution_policy::tool_refusal(&rt, &path) {
+        return ToolOutput::err(reason);
+    }
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ToolOutput::err_bare("Notebook file does not exist."),

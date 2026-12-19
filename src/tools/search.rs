@@ -742,6 +742,7 @@ fn walk_filtered(root: &Path, rules: &WalkRules, found: &mut dyn FnMut(PathBuf, 
     let global = rules.ignore_files.then(global_gitignore).flatten();
     // One listing buffer serves the walking thread.
     let mut buf = Vec::new();
+    let protected = crate::execution_policy::hardened().then(crate::sandbox::credential_store_paths);
     let Ok(entries) = bulk::list(root, &mut buf) else { return };
     let top = rules.ignore_files.then(|| IgnoreDir::load(root, IgnoreBase::Inside(0), IgnoreDir::parents(root), Some(Present::of(&entries))));
     // What the rules keep of one folder depends only on its listing and its
@@ -751,6 +752,11 @@ fn walk_filtered(root: &Path, rules: &WalkRules, found: &mut dyn FnMut(PathBuf, 
         let mut kept = Vec::new();
         for entry in entries {
             let path = dir.join(&entry.name);
+            if let Some(stores) = &protected {
+                if crate::execution_policy::sensitive_name(&entry.name) || stores.contains(&path) {
+                    continue;
+                }
+            }
             let kind = match entry.kind {
                 Some(kind) => kind,
                 None => match std::fs::symlink_metadata(&path) {
@@ -1062,6 +1068,9 @@ pub async fn glob(rt: Arc<Runtime>, input: Value) -> ToolOutput {
         .and_then(|v| v.as_str())
         .map(|p| rt.resolve_path(p))
         .unwrap_or_else(|| rt.cwd());
+    if let Some(reason) = crate::execution_policy::tool_refusal(&rt, &base) {
+        return ToolOutput::err(reason);
+    }
     if !base.is_dir() {
         return ToolOutput::err(format!("Directory does not exist: {}", base.display()));
     }
@@ -1108,6 +1117,9 @@ pub async fn glob(rt: Arc<Runtime>, input: Value) -> ToolOutput {
         None => Some((base.as_path(), None)),
     };
     if let Some((root, max_depth)) = walk {
+        if let Some(reason) = crate::execution_policy::tool_refusal(&rt, root) {
+            return ToolOutput::err(reason);
+        }
         let pruned = other_apps_excludes(&base, &[pattern]);
         // The exclusion globs ride ripgrep's argv; what they cannot settle is
         // judged after the sort.
@@ -2846,6 +2858,9 @@ pub async fn grep(rt: Arc<Runtime>, input: Value) -> ToolOutput {
         .and_then(|v| v.as_str())
         .map(|p| rt.resolve_path(p))
         .unwrap_or_else(|| rt.cwd());
+    if let Some(reason) = crate::execution_policy::tool_refusal(&rt, &search_path) {
+        return ToolOutput::err(reason);
+    }
     if !search_path.exists() {
         return ToolOutput::err(format!("Path does not exist: {}", search_path.display()));
     }

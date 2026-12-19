@@ -791,7 +791,11 @@ pub async fn execute(rt: Arc<Runtime>, input: Value) -> ToolOutput {
     if !url.starts_with("https://") {
         return ToolOutput::err("URL must start with https:// (http:// is upgraded automatically)");
     }
-    let host = reqwest::Url::parse(&url).ok().and_then(|parsed| parsed.host_str().map(str::to_string)).unwrap_or_default();
+    let Ok(parsed) = reqwest::Url::parse(&url) else { return ToolOutput::err("Invalid URL") };
+    if let Err(reason) = crate::execution_policy::check_url(&parsed) {
+        return ToolOutput::err(reason);
+    }
+    let host = parsed.host_str().unwrap_or_default().to_string();
     let host = host.as_str();
     let key = raw_url.to_string();
     let page = match page_cache::get(&key) {
@@ -965,6 +969,9 @@ async fn fetch_within(client: &reqwest::Client, url: &str, mut watch: Watch) -> 
     let mut response = loop {
         if followed > MAX_REDIRECTS {
             return Err(ToolOutput::err(format!("Too many redirects (exceeded {MAX_REDIRECTS})")));
+        }
+        if let Err(reason) = crate::execution_policy::check_url(&current_url) {
+            return Err(ToolOutput::err(reason));
         }
         watch.begin_request();
         let request = client.get(current_url.clone()).header(reqwest::header::ACCEPT, "text/markdown, text/html, */*");

@@ -1084,6 +1084,9 @@ fn selection(
     tool_input: Option<&Value>,
     once_ran: &std::collections::HashSet<String>,
 ) -> Option<bool> {
+    if crate::execution_policy::hardened() && !crate::execution_policy::trusted_hook(hook) {
+        return None;
+    }
     if !crate::hook_kinds::runnable(hook) || (hook.once == Some(true) && once_ran.contains(&once_key(event, hook))) {
         return None;
     }

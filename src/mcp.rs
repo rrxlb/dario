@@ -5584,6 +5584,7 @@ fn spawn_stdio(
         .command
         .as_ref()
         .ok_or_else(|| anyhow!("Spread syntax requires ...iterable not be null or undefined"))?;
+    crate::execution_policy::check_server(server, config)?;
     let mode = crate::plugin_market::made_lockfile::launch_mode();
     let mut launched: Option<(String, Vec<String>)> = None;
     if let Some(source) = config.plugin_source.as_deref().filter(|_| mode == "on" || mode == "enforce") {
@@ -5602,21 +5603,41 @@ fn spawn_stdio(
     };
     // `CLAUDE_CODE_SHELL_PREFIX` wraps a stdio server too: the prefix runs
     // with the server's quoted command line as its one argument.
-    let prefixed = crate::tools::bash::prefixed_mcp(command, args);
-    let mut cmd = match &prefixed {
-        Some((prefix, args)) => {
-            let mut cmd = crate::platform::command_async(prefix);
-            cmd.args(args);
-            cmd
-        }
-        None => {
-            let mut cmd = crate::platform::command_async(command);
-            cmd.args(args);
-            cmd
-        }
+    let mut cmd = if crate::execution_policy::hardened() {
+        // Never let a prefix or a plugin launcher replace approved argv.
+        anyhow::ensure!(launched.is_none(), "Dario refused an indirect MCP launcher.");
+        let cwd = std::env::current_dir()?;
+        let policy = crate::sandbox::Policy::session();
+        let wrap = match crate::sandbox::confine(&policy, &cwd, &[], command, false, true) {
+            crate::sandbox::Confinement::Sandboxed(wrap) => wrap,
+            crate::sandbox::Confinement::Refused(reason) => return Err(anyhow!(reason)),
+            crate::sandbox::Confinement::Unsandboxed { .. } => return Err(anyhow!("MCP requires the sandbox.")),
+        };
+        let argv: Vec<std::ffi::OsString> = std::iter::once(command).chain(args.iter()).map(Into::into).collect();
+        let wrapped = crate::sandbox::wrap_argv(&wrap, &argv);
+        let mut child = crate::platform::command_async(&wrapped[0]);
+        child.args(&wrapped[1..]).current_dir(cwd);
+        policy.set_proxy_env(&mut child, command);
+        policy.withhold_credential_env(&mut child);
+        child
+    } else {
+        let prefixed = crate::tools::bash::prefixed_mcp(command, args);
+        let mut cmd = match &prefixed {
+            Some((prefix, args)) => {
+                let mut cmd = crate::platform::command_async(prefix);
+                cmd.args(args);
+                cmd
+            }
+            None => {
+                let mut cmd = crate::platform::command_async(command);
+                cmd.args(args);
+                cmd
+            }
+        };
+        let allowlist = std::env::var("CLAUDE_CODE_MCP_ALLOWLIST_ENV").ok();
+        apply_mcp_env(&mut cmd, allowlist.as_deref(), &config.env);
+        cmd
     };
-    let allowlist = std::env::var("CLAUDE_CODE_MCP_ALLOWLIST_ENV").ok();
-    apply_mcp_env(&mut cmd, allowlist.as_deref(), &config.env);
     // Stdio servers have three private pipes. Do not make Python and its
     // subprocesses share the terminal's console or its control events.
     #[cfg(windows)]
@@ -6327,6 +6348,12 @@ async fn read_list_subscription(
 
 impl Client {
     async fn connect(server: &str, config: &ServerConfig, session: bool) -> Result<Client> {
+        crate::execution_policy::check_server(server, config)?;
+        if crate::execution_policy::hardened() && config.transport_name() == "stdio"
+            && ((server == COMPUTER_USE && policy::computer_use::local(config)) || crate::chrome::runs_in_process(server))
+        {
+            return Err(anyhow!("Dario cannot sandbox an in-process MCP server."));
+        }
         let generation = lifecycle_state(server).borrow().generation;
         // One channel per established transport incarnation: a same-name
         // replacement dials a new one, and never hears the old one's flows.
@@ -6361,6 +6388,9 @@ impl Client {
                 // The `claude-artifacts` laptop entry carries the claude.ai
                 // bearer and the frame headers, and no sign-in of its own.
                 let owned = artifacts_laptop::owns(server, &url);
+                if owned && crate::execution_policy::hardened() {
+                    return Err(anyhow!("Dario refuses MCP transports that attach the session bearer token."));
+                }
                 if owned {
                     artifacts_laptop::sign_headers(&mut configured_headers).await?;
                 }
@@ -6383,7 +6413,7 @@ impl Client {
                 }
                 let follows = !owned && !policy::on_ingress(&url);
                 let redirect = move || reqwest::redirect::Policy::custom(move |attempt| {
-                    if !follows {
+                    if !follows || crate::execution_policy::hardened() {
                         attempt.error("unexpected redirect")
                     } else if attempt.previous().len() > 10 {
                         attempt.error("too many redirects")
@@ -6395,7 +6425,8 @@ impl Client {
                 });
                 // A stored sign-in rides along as the bearer token, the
                 // listening GET included; each POST asks the provider again.
-                let auth = (!owned).then(|| crate::mcp_oauth::Provider::for_connection(server, config)).flatten()
+                let auth = (!owned && !crate::execution_policy::hardened())
+                    .then(|| crate::mcp_oauth::Provider::for_connection(server, config)).flatten()
                     .map(|provider| Arc::new(tokio::sync::Mutex::new(provider)));
                 if let Some(auth) = &auth {
                     let token = auth.lock().await.access_token().await.map_err(|error| anyhow::Error::new(ProviderError(error)))?;
