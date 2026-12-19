@@ -758,6 +758,12 @@ fn read_on_note(total: usize, rest: &str) -> Option<String> {
     })
 }
 
+async fn approve_destination(url: &reqwest::Url) -> Result<(), String> {
+    crate::execution_policy::check_url(url)?;
+    crate::security_settings::confirm(url, crate::security_settings::Service::WebFetch)
+        .await.map_err(str::to_owned)
+}
+
 pub async fn execute(rt: Arc<Runtime>, input: Value) -> ToolOutput {
     let scope = match rt.api.request_scope() {
         Ok(scope) => scope,
@@ -792,7 +798,7 @@ pub async fn execute(rt: Arc<Runtime>, input: Value) -> ToolOutput {
         return ToolOutput::err("URL must start with https:// (http:// is upgraded automatically)");
     }
     let Ok(parsed) = reqwest::Url::parse(&url) else { return ToolOutput::err("Invalid URL") };
-    if let Err(reason) = crate::execution_policy::check_url(&parsed) {
+    if let Err(reason) = approve_destination(&parsed).await {
         crate::privacy::observe(&parsed, crate::privacy::Purpose::WebFetch, 0, false, false);
         return ToolOutput::err(reason);
     }
@@ -971,7 +977,7 @@ async fn fetch_within(client: &reqwest::Client, url: &str, mut watch: Watch) -> 
         if followed > MAX_REDIRECTS {
             return Err(ToolOutput::err(format!("Too many redirects (exceeded {MAX_REDIRECTS})")));
         }
-        if let Err(reason) = crate::execution_policy::check_url(&current_url) {
+        if let Err(reason) = approve_destination(&current_url).await {
             crate::privacy::observe(&current_url, crate::privacy::Purpose::WebFetch, 0, false, false);
             return Err(ToolOutput::err(reason));
         }

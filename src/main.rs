@@ -164,6 +164,8 @@ mod ultraplan;
 mod usage_limits;
 mod spend_tags;
 mod privacy;
+mod private_file;
+mod security_settings;
 mod privacy_checkup;
 mod host_notes;
 mod hooks_engine_form;
@@ -2289,6 +2291,10 @@ fn check_unknown_options(args: &[String]) -> Option<String> {
 }
 
 fn main() {
+    if let Err(error) = security_settings::initialize() {
+        eprintln!("Cannot load security.json ({}). Check the absolute profile path, file permissions and settings format.", error.kind());
+        std::process::exit(1);
+    }
     execution_policy::initialize();
     privacy::initialize();
     argv::take_claimed();
@@ -2297,6 +2303,11 @@ fn main() {
     // hooks, MCP servers, subagents, editors) inherits it.
     terminal_io::program_resume::capture_token();
     runner::reply_gate::capture();
+    if security_settings::current().offline() {
+        let args: Vec<_> = std::env::args_os().skip(1)
+            .map(|arg| arg.into_string().unwrap_or_default()).collect();
+        std::process::exit(security_settings::offline_command(&args));
+    }
     #[cfg(target_os = "linux")]
     if std::env::var_os("ARGV0").as_deref() == Some(std::ffi::OsStr::new(sandbox::seccomp::ARGV0)) {
         sandbox::seccomp::main(crate::argv::args_os().collect());
@@ -10389,7 +10400,7 @@ fn auto_updates_line(package_manager: Option<&str>, reason: Option<&str>) -> Str
     }
     match reason {
         None => "enabled".to_string(),
-        Some("config") => "disabled (config)".to_string(),
+        Some(source @ ("config" | "security.json" | "no signed release channel")) => format!("disabled ({source})"),
         Some(env) => format!("disabled (set by env: {env})"),
     }
 }
@@ -10421,6 +10432,7 @@ mod doctor_line_tests {
         assert_eq!(auto_updates_line(Some("homebrew"), Some("config")), "Managed by package manager");
         assert_eq!(auto_updates_line(None, None), "enabled");
         assert_eq!(auto_updates_line(None, Some("config")), "disabled (config)");
+        assert_eq!(auto_updates_line(None, Some("security.json")), "disabled (security.json)");
         assert_eq!(
             auto_updates_line(None, Some("DISABLE_AUTOUPDATER")),
             "disabled (set by env: DISABLE_AUTOUPDATER)"

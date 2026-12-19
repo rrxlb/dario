@@ -40,6 +40,8 @@ cargo test --locked --bin claude "$@" \
   sandbox::tests::the_known_credential_stores_stay_hidden_unless_a_trusted_preset_turns_the_list_off \
   mcp::task_store::tests::redirected_task_records_are_refused \
   sandbox::network::tests::the_deny_list_wins_and_strict_mode_never_asks \
+  doctor_line_tests:: \
+  security_settings:: \
   privacy:: \
   tui::upload_consent:: \
   execution_policy:: \

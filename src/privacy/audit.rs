@@ -1,8 +1,7 @@
 //! No free-form messages, paths, HTTP headers or payloads belong in this file.
 use super::{Decision, Purpose};
-use crate::platform::MetadataExt;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
@@ -21,51 +20,7 @@ pub(super) struct Entry {
 }
 
 fn open(dir: &Path, write: bool) -> io::Result<File> {
-    if !dir.is_absolute() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    if write {
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.recursive(true).create(dir)?;
-    }
-    let parent = fs::symlink_metadata(dir)?;
-    if !parent.is_dir() || parent.is_symlink() {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    let mut opts = OpenOptions::new();
-    opts.read(true).write(write).create(write);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt};
-        if parent.file_attributes() & 0x400 != 0 {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        opts.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
-    }
-    let file = opts.open(dir.join(NAME))?;
-    let m = file.metadata()?;
-    if !m.is_file() || m.is_symlink() || crate::platform::fstat(&file)?.nlink() != 1 {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    #[cfg(unix)]
-    if m.uid() != crate::platform::getuid().unwrap_or(u32::MAX) || m.mode() & 0o077 != 0 {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    #[cfg(windows)]
-    if std::os::windows::fs::MetadataExt::file_attributes(&m) & 0x400 != 0 {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
+    let file = crate::private_file::open(dir, NAME, write)?;
     file.try_lock().map_err(io::Error::from)?;
     Ok(file)
 }
@@ -143,6 +98,9 @@ pub(super) fn entries(dir: &Path) -> io::Result<Vec<Entry>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    #[cfg(unix)]
+    use crate::platform::MetadataExt;
     #[test]
     fn bounded_single_link_log_keeps_only_typed_metadata() {
         let dir = std::env::temp_dir().join(format!("audit-{}", uuid::Uuid::new_v4()));

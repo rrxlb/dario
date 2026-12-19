@@ -3426,6 +3426,8 @@ impl ApiClient {
         if self.lane.uses_session_credential() && !credential_origin::matches(&self.base_url, request.url().as_str()) {
             return Err(SendError::Helper("Request does not match credential origin"));
         }
+        crate::security_settings::confirm(request.url(), crate::security_settings::Service::Model)
+            .await.map_err(SendError::Helper)?;
         let helper = custom_headers_helper::model(&self.lane, &self.base_url).await;
         let client = if helper.is_some() {
             helper_http_client()?
@@ -7150,6 +7152,8 @@ impl ApiClient {
         if self.lane.uses_session_credential() && !credential_origin::matches(&self.base_url, url) {
             bail!("Token count request does not match credential origin");
         }
+        crate::security_settings::confirm(&reqwest::Url::parse(url)?, crate::security_settings::Service::Model)
+            .await.map_err(anyhow::Error::msg)?;
         self.ensure_fresh().await;
         self.require_auth()?;
         for attempt in 0..=2 {

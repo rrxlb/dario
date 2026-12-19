@@ -28,7 +28,9 @@ fn grants<T: serde::de::DeserializeOwned>(name: &str) -> BTreeMap<String, T> {
 }
 
 pub(crate) fn initialize() {
-    if std::env::var("DARIO_SECURITY_MODE").as_deref() == Ok("compatibility") {
+    if !crate::security_settings::current().enforce_hardening()
+        && std::env::var("DARIO_SECURITY_MODE").as_deref() == Ok("compatibility")
+    {
         return;
     }
     SESSION.get_or_init(|| Grants {
@@ -107,6 +109,9 @@ impl Grants {
 }
 
 pub(crate) fn plugin_allowed(id: &str, root: &Path) -> bool {
+    if !crate::security_settings::current().allow_plugins {
+        return false;
+    }
     let Some(grants) = SESSION.get() else {
         return true;
     };

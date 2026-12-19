@@ -6348,8 +6348,12 @@ async fn read_list_subscription(
 
 impl Client {
     async fn connect(server: &str, config: &ServerConfig, session: bool) -> Result<Client> {
-        let approval = crate::execution_policy::check_server(server, config);
+        let mut approval = crate::execution_policy::check_server(server, config);
         if let Some(url) = config.url.as_deref().and_then(|url| reqwest::Url::parse(url).ok()) {
+            if approval.is_ok() {
+                approval = crate::security_settings::confirm(&url, crate::security_settings::Service::Mcp)
+                    .await.map_err(anyhow::Error::msg);
+            }
             crate::privacy::observe(&url, crate::privacy::Purpose::Mcp, 0, approval.is_ok(), false);
         }
         approval?;

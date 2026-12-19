@@ -44,6 +44,12 @@ const ACCEPT: &str = "application/json, text/plain, */*";
 const ACCEPT_ENCODING: &str = "gzip, compress, deflate, br";
 
 pub fn disabled_reason() -> Option<&'static str> {
+    if !crate::security_settings::current().automatic_updates {
+        return Some("security.json");
+    }
+    if configured_releases_base().is_none() {
+        return Some("no signed release channel");
+    }
     if crate::env_registry::env_bool("DISABLE_UPDATES") {
         return Some("DISABLE_UPDATES");
     }
@@ -537,7 +543,7 @@ pub async fn check() -> Check {
 
 pub fn spawn(started: Instant, failed: Arc<AtomicBool>, installed: Arc<AtomicBool>) {
     // Source builds do not poll release servers. Package managers own their updates.
-    if configured_releases_base().is_none() {
+    if !crate::security_settings::current().automatic_updates || configured_releases_base().is_none() {
         return;
     }
     if config::essential_traffic_only() {

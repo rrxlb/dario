@@ -13,6 +13,7 @@ static PENDING: Mutex<Option<Prompt>> = Mutex::new(None);
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct Prompt {
+    word: &'static str,
     message: String,
     typed: String,
     visible: bool,
@@ -42,6 +43,14 @@ impl Drop for Clear {
 }
 
 pub(crate) async fn ask(message: String) -> bool {
+    prompt(message, "send").await
+}
+
+pub(crate) async fn ask_connection(message: String) -> bool {
+    prompt(message, "open").await
+}
+
+async fn prompt(message: String, word: &'static str) -> bool {
     let _turn = SERIAL.lock().await;
     if !MOUNTED.load(Ordering::Acquire) {
         if !std::io::stdin().is_terminal()
@@ -52,16 +61,17 @@ pub(crate) async fn ask(message: String) -> bool {
         }
         return tokio::task::spawn_blocking(move || {
             eprintln!(
-                "\n{message}\nType send and press Enter to approve. Any other response cancels."
+                "\n{message}\nType {word} and press Enter to approve. Any other response cancels."
             );
             let mut answer = String::new();
-            std::io::stdin().read_line(&mut answer).is_ok() && answer.trim() == "send"
+            std::io::stdin().read_line(&mut answer).is_ok() && answer.trim() == word
         })
         .await
         .unwrap_or(false);
     }
     let (reply, answer) = oneshot::channel();
     *pending() = Some(Prompt {
+        word,
         message,
         reply,
         typed: String::new(),
@@ -87,7 +97,7 @@ pub(super) fn lines(width: u16, height: u16) -> Option<Vec<Line<'static>>> {
     let p = held.as_mut()?;
     let mut lines = Vec::new();
     // Prompt text is built only from static English labels, decimal counts
-    // and the canonical, allowlisted ASCII hostname.
+    // and canonical ASCII origins, excluding paths, user info and queries.
     for line in p.message.lines() {
         for part in line
             .as_bytes()
@@ -97,13 +107,13 @@ pub(super) fn lines(width: u16, height: u16) -> Option<Vec<Line<'static>>> {
         }
     }
     lines.push(Line::from(format!(
-        "Type send + Enter to approve or Esc to cancel  {}",
-        p.typed
+        "Type {} + Enter to approve or Esc to cancel  {}",
+        p.word, p.typed
     )));
     p.visible = width >= 56 && lines.len() + 2 <= height as usize;
     if !p.visible {
         return Some(vec![Line::from(
-            "Enlarge terminal to review upload or Esc to cancel.",
+            "Enlarge terminal to review request or Esc to cancel.",
         )]);
     }
     Some(lines)
@@ -118,7 +128,7 @@ pub(super) fn key(key: KeyEvent) -> bool {
     let result = match key.code {
         KeyCode::Esc => Some(false),
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Some(false),
-        KeyCode::Enter => Some(p.visible && p.typed == "send"),
+        KeyCode::Enter => Some(p.visible && p.typed == p.word),
         KeyCode::Backspace => {
             p.typed.pop();
             None
@@ -140,6 +150,30 @@ pub(super) fn key(key: KeyEvent) -> bool {
         }
     }
     true
+}
+
+#[cfg(test)]
+pub(crate) async fn review_connection(
+    url: reqwest::Url,
+    service: crate::security_settings::Service,
+    word: &str,
+) -> bool {
+    let _mount = Mount::new();
+    let task = tokio::spawn(async move {
+        crate::security_settings::confirm(&url, service)
+            .await
+            .is_ok()
+    });
+    tokio::task::yield_now().await;
+    let message = pending().as_ref().expect("fresh approval").message.clone();
+    assert!(message.contains("https://example.org"));
+    assert!(!message.contains("sensitive"));
+    lines(80, 24).unwrap();
+    for c in word.chars() {
+        assert!(key(KeyEvent::from(KeyCode::Char(c))));
+    }
+    assert!(key(KeyEvent::from(KeyCode::Enter)));
+    task.await.unwrap()
 }
 
 #[cfg(test)]

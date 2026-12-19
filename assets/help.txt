@@ -304,7 +304,7 @@ Commands:
                                         worktree. Its conversation is kept:
                                         `claude --resume` lists it. Works on
                                         sessions that have already exited
-  security <command>                    Inspect privacy and network activity
+  security <command>                    Inspect privacy, configure or export security settings
   setup-token                           Set up a long-lived authentication token
                                         (requires Claude subscription)
   stop|kill <id>                        Stop a background session. Its

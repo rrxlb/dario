@@ -23,10 +23,16 @@ pub(crate) fn initialize() {
     });
 }
 pub(crate) fn background() -> bool {
-    SESSION.get().is_some_and(|p| p.background) && !crate::config::essential_traffic_only()
+    !crate::security_settings::current().offline()
+        && SESSION.get().is_some_and(|p| p.background)
+        && !crate::config::essential_traffic_only()
 }
 pub(crate) fn plugin_sync() -> bool {
-    SESSION.get().is_some_and(|p| p.plugins) && !crate::config::essential_traffic_only()
+    let settings = crate::security_settings::current();
+    !settings.offline()
+        && settings.allow_plugins
+        && SESSION.get().is_some_and(|p| p.plugins)
+        && !crate::config::essential_traffic_only()
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,7 +214,15 @@ async fn decide(
         );
         return Err(DENIED);
     };
-    let (decision, result) = if scope.secret {
+    let settings = crate::security_settings::current();
+    let enabled = match purpose {
+        Purpose::Feedback => settings.feedback_uploads,
+        Purpose::Repository | Purpose::Cloud | Purpose::Remote => settings.cloud_uploads,
+        _ => true,
+    };
+    let (decision, result) = if !enabled {
+        (Decision::Blocked, Err("Upload disabled by Dario security settings."))
+    } else if scope.secret {
         (Decision::Secret, Err(SECRET))
     } else if already_approved
         || crate::tui::upload_consent::ask(scope.prompt(purpose, &host)).await
@@ -299,7 +313,7 @@ pub(crate) fn command(args: &[String]) -> Option<i32> {
     if args.first().map(String::as_str) != Some("security") {
         return None;
     }
-    let help = "Usage: dario security <status|audit-log|network|diagnose>";
+    let help = "Usage: dario security <status|configure|export|audit-log|network|diagnose>";
     let mode = match args {
         [_, sub] => sub.as_str(),
         [_] => "--help",
@@ -308,6 +322,12 @@ pub(crate) fn command(args: &[String]) -> Option<i32> {
     if matches!(mode, "--help" | "-h") {
         println!("{help}");
         return Some(0);
+    }
+    if mode == "configure" {
+        return Some(crate::security_settings::configure());
+    }
+    if mode == "export" {
+        return Some(crate::security_settings::export());
     }
     if !matches!(mode, "status" | "network" | "audit-log" | "diagnose") {
         eprintln!("{help}");
@@ -320,6 +340,7 @@ pub(crate) fn command(args: &[String]) -> Option<i32> {
             "Hardened execution      {}",
             switch(crate::execution_policy::hardened())
         );
+        crate::security_settings::status();
         println!("Optional uploads        confirmation required");
         println!("Background fetch        {}", switch(background()));
         println!("Plugin and skill sync   {}", switch(plugin_sync()));

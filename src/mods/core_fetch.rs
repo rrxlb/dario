@@ -585,6 +585,11 @@ where
     let changed = changes(asked, &url, &method, &headers, body.as_deref());
     note(|watch| watch.changes.extend(changed));
     let as_session = sent_as_session(asked, &passed);
+    if url != asked.url {
+        if let Err(reason) = crate::security_settings::confirm(request.url(), crate::security_settings::Service::Model).await {
+            return refused(reason.into());
+        }
+    }
     let sent = if url == asked.url { send(request).await } else { send_rerouted(request, same_origin(&asked.url, &passed)).await };
     match sent {
         Ok(response) => {

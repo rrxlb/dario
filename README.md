@@ -124,12 +124,33 @@ try {
 
 Ordinary model calls still send your prompt and the context needed to answer it to the configured provider. Check the local policy and recent activity without signing in.
 
-| Command | What it shows |
+| Command | Purpose |
 | --- | --- |
+| `dario security configure` | Review, change and save the user security policy in a terminal |
+| `dario security export` | Print the six saved preferences as JSON, using defaults for a new profile |
 | `dario security status` | Execution mode, optional upload policy and startup preferences |
 | `dario security audit-log` | Local decisions as JSON Lines, oldest first |
 | `dario security network` | Allowed and refused operations by host and approximate approved payload sizes |
 | `dario security diagnose` | Status, readable audit record count and the platform's native sandbox backend |
+
+### Configure security
+
+Run `dario security configure` in a terminal. Enter a number and press Enter to change a setting. Option 2 cycles through the three network modes. Use `preview` to inspect the proposed JSON, `copy` to copy it, or `q` to cancel. Only `save` writes the proposal. Restart existing sessions and background workers to pick up changes.
+
+| Network mode | Behavior |
+| --- | --- |
+| Approved (default) | Keep the configured provider and enforce the hardened tool allowlist and MCP grants. An explicit compatibility launch can relax tool restrictions. |
+| Ask | Enforce hardening and require `open` plus Enter on first use of each permitted model, WebFetch or HTTP MCP origin. Approval is per process, service, scheme, host and port. Without an interactive terminal, the request is blocked. |
+| Offline | Allow only `dario security` commands, `--help` and `--version` and their short forms. Dario has no local inference mode, so it blocks sessions and helpers at startup. Run `dario security configure` again to leave offline mode. |
+
+Ask adds a prompt to those three request paths. Sign-in, background services, sandboxed commands and uploads retain their own controls. A connection approval never authorizes an optional upload.
+
+- **Require sandbox** overrides `DARIO_SECURITY_MODE=compatibility`. With the switch off, normal launches still use hardened execution.
+- **Plugins** allows plugins subject to the existing launch policy. Turning it off blocks installed and inline plugin loading and automatic plugin and skill sync.
+- **Feedback** and **cloud uploads** allow Dario to request consent. Turn them off to block those requests entirely. The cloud setting covers repository bundles, cloud sessions and Remote Control. File attachments retain their separate approval.
+- **Verified automatic updates** defaults to off. The background updater can check signed releases and verify already staged binaries only on eligible native installations. Source builds without a configured signing key and release channel cannot enable this option.
+
+Credential origin verification, unsafe redirect blocking and release signature checks are mandatory. The editor uses the active user profile (`~/.dario/security.json` by default, or an absolute `CLAUDE_CONFIG_DIR`). Project settings cannot change these preferences. A missing file preserves the existing grant and consent requirements. Dario refuses to start with a malformed or unsafe profile. To recover, correct the file using a trusted editor. Use a regular, single-link file and a real profile directory. On Unix, keep the file at mode `0600` and the directory at `0700`, both owned by you.
 
 ### Optional uploads
 
@@ -202,7 +223,7 @@ Peak RSS during live Computer Use sessions sits around 98 to 113 MiB, compared t
 
 ## Testing
 
-Run these checks from the repository root with Bash or Git Bash. The installer test uses a temporary directory and leaves your PATH alone. On Windows it requires PowerShell 7 (`pwsh.exe`). The security regression suite uses a temporary profile. It covers upload consent, Git history scanning, audit log privacy, launch policy, workspace boundaries, plugin and MCP approvals, credential routing, storage failures, redirects, SDK log redaction and release verification.
+Run these checks from the repository root with Bash or Git Bash. The installer test uses a temporary directory and leaves your PATH alone. On Windows it requires PowerShell 7 (`pwsh.exe`). The security regression suite uses a temporary profile. It covers security settings, network approvals, offline startup, upload consent, Git history scanning, audit log privacy, launch policy, workspace boundaries, plugin and MCP approvals, credential routing, storage failures, redirects, SDK log redaction and release verification.
 
 ```sh
 bash scripts/test-install.sh
