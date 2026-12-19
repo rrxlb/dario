@@ -2,14 +2,22 @@ name: CI
 
 on:
   workflow_dispatch:
+    inputs:
+      macos_profile:
+        description: Cargo profile for Apple Silicon tests
+        type: choice
+        default: ci
+        options:
+          - ci
+          - release
 
 permissions:
   contents: read
 
-# Manual dispatch only; a newer trigger on the same ref supersedes an older run
-# because a macOS minute costs ten Linux ones.
+# Keep comparisons between test profiles independent. Supersede only
+# older runs of the same profile on the same ref.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.macos_profile }}
   cancel-in-progress: true
 
 env:
@@ -25,6 +33,8 @@ jobs:
     name: test (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
+    env:
+      TEST_PROFILE: ${{ matrix.platform == 'darwin-arm64' && inputs.macos_profile || 'release' }}
     strategy:
       fail-fast: false
       matrix:
@@ -66,7 +76,7 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           target: ${{ matrix.target }}
           components: clippy
-          cache-key: test
+          cache-key: ${{ env.TEST_PROFILE == 'ci' && 'test-ci' || 'test' }}
 
       # Clippy type-checks every target (the bin and its tests), so a separate
       # `cargo check` would only repeat it. Lints at their default levels:
@@ -77,15 +87,24 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo clippy --locked --release --bins
-          cargo clippy --locked --release --tests
+          cargo clippy --locked --profile "$TEST_PROFILE" --bins
+          cargo clippy --locked --profile "$TEST_PROFILE" --tests
 
-      # Report these separately while platform-specific failures still make
-      # the full suite red. Reuse the same release test binary for both runs.
+      # Show cold compile time separately. Both suites reuse this binary.
+      - name: Compile test binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$TEST_PROFILE" == ci ]]; then
+            # Limit simultaneous LLVM work on the small Apple Silicon runner.
+            export CARGO_BUILD_JOBS=2
+          fi
+          cargo test --locked --profile "$TEST_PROFILE" --bin claude --no-run
+
       - name: Security regressions
         id: security
         shell: bash
-        run: bash scripts/test-security.sh --release
+        run: bash scripts/test-security.sh --profile "$TEST_PROFILE"
 
       # A security regression must not hide results from the rest of the suite.
       - name: Test
@@ -97,7 +116,7 @@ jobs:
           sandbox="$RUNNER_TEMP/test-home"
           mkdir -p "$sandbox/cfg" "$sandbox/xdg"
           HOME="$sandbox" USERPROFILE="$sandbox" CLAUDE_CONFIG_DIR="$sandbox/cfg" XDG_CONFIG_HOME="$sandbox/xdg" \
-            cargo test --locked --release
+            cargo test --locked --profile "$TEST_PROFILE"
 
   compile-check:
     name: check (${{ matrix.platform }})

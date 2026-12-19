@@ -142,6 +142,17 @@ opt-level = 3
 [profile.release.package.aho-corasick]
 opt-level = 3
 
+# CI on memory-constrained macOS runners. Preserve release assertions,
+# overflow checks and dependency overrides, but avoid cross-crate LTO and
+# reduce optimizer work for the large CLI test binary.
+[profile.ci]
+inherits = "release"
+lto = "off"
+
+[profile.ci.package.claude-code-rust]
+opt-level = 1
+codegen-units = 256
+
 # Shipping/distribution profile: full fat LTO + single codegen unit shrinks
 # the binary further and trims clean __text pages without slowing iterative
 # release tests.
