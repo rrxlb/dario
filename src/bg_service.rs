@@ -2,6 +2,7 @@ use crate::bg_host::{self, CONTROL, DATA};
 use crate::daemon_client::{self, Modes};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+#[cfg(unix)]
 use std::fs::File;
 use std::io::{Read, Write};
 use crate::platform::{DirBuilderExt, MetadataExt, OpenOptionsExt, UnixListener, UnixStream};

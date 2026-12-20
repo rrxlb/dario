@@ -2053,6 +2053,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn artifact_parser_preserves_unicode_offsets_and_decodes_entities() {
+        let source = "🦀<div title='a&amp;b'>text</div>";
+        let dom = html5::parse(source);
+        let div = (0..dom.nodes.len()).find(|&i| dom.name(i) == "div").unwrap();
+        assert_eq!(dom.attr(div, "title"), Some("a&b"));
+        let start = html5::char_to_byte(source, dom.nodes[div].loc.as_ref().unwrap().start);
+        assert_eq!(start, "🦀".len());
+    }
+
+    #[test]
     fn skeleton_keeps_cover_unless_the_page_declares_another_viewport() {
         assert!(skeleton("<p>x</p>", None, None).contains("viewport-fit=cover"));
         let plain = skeleton(r#"<meta name="viewport" content="width=device-width, initial-scale=1"><p>x</p>"#, Some("en"), None);

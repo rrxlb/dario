@@ -33,6 +33,8 @@ pub(crate) mod policy;
 pub(crate) mod discover_verdicts;
 pub(crate) mod resources;
 pub(crate) mod discovery_cache;
+// The experimental upload protocol currently has only fixture callers.
+#[cfg(test)]
 pub(crate) mod file_uploads;
 pub(crate) mod prompts;
 mod inflight;

@@ -1,5 +1,6 @@
 use crate::util::ValueExt;
 use serde_json::{json, Map, Value};
+#[cfg(unix)]
 use std::io::Write;
 use std::sync::Mutex;
 

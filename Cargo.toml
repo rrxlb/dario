@@ -10,6 +10,8 @@ name = "claude"
 path = "src/main.rs"
 
 [dependencies]
+dario-html = { path = "crates/dario-html" }
+dario-unicode = { path = "crates/dario-unicode" }
 anyhow = "1"
 fancy-regex = "=0.16.2"
 base64 = "0.22"

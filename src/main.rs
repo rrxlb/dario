@@ -160,6 +160,8 @@ mod retention;
 mod review_md;
 mod scheduled_firing;
 mod terminal_io;
+// Compatibility fixtures for the standalone planner. The CLI uses the cloud panel.
+#[cfg(test)]
 mod ultraplan;
 mod usage_limits;
 mod spend_tags;

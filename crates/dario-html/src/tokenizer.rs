@@ -14,7 +14,7 @@ const EOF: u32 = u32::MAX;
 const REPLACEMENT: char = '\u{FFFD}';
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum State {
+pub enum State {
     Data,
     Rcdata,
     Rawtext,
@@ -91,13 +91,13 @@ pub(crate) enum State {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Attr {
+pub struct Attr {
     pub name: String,
     pub value: String,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Tag {
+pub struct Tag {
     pub name: String,
     pub self_closing: bool,
     pub attrs: Vec<Attr>,
@@ -113,14 +113,14 @@ impl Tag {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum CharKind {
+pub enum CharKind {
     Character,
     Null,
     Whitespace,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Doctype {
+pub struct Doctype {
     pub name: Option<String>,
     pub force_quirks: bool,
     pub public_id: Option<String>,
@@ -128,7 +128,7 @@ pub(crate) struct Doctype {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum Token {
+pub enum Token {
     Chars(CharKind, String),
     StartTag(Tag),
     EndTag(Tag),
@@ -137,7 +137,7 @@ pub(crate) enum Token {
     Eof(usize),
 }
 
-pub(crate) trait Sink {
+pub trait Sink {
     fn token(&mut self, token: Token);
     fn next_state(&mut self) -> Option<State> {
         None
@@ -424,7 +424,7 @@ fn ch(cp: u32) -> char {
     char::from_u32(cp).unwrap_or(REPLACEMENT)
 }
 
-pub(crate) struct Tokenizer<'a> {
+pub struct Tokenizer<'a> {
     html: &'a [char],
     pos: isize,
     skip_next_new_line: bool,

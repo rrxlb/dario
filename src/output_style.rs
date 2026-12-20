@@ -1,12 +1,15 @@
 #[cfg(unix)]
 use std::ffi::{CStr, CString};
 use std::ffi::OsStr;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
+#[cfg(unix)]
+use std::fs::OpenOptions;
 use std::io::Read;
 #[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd};
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use crate::platform::OpenOptionsExt;
 use std::path::Path;
 

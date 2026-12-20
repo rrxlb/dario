@@ -235,7 +235,9 @@ fn call_sites_read_names_as_registered() {
         }
     }
     let mut files = Vec::new();
-    walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    walk(&root.join("src"), &mut files);
+    walk(&root.join("crates"), &mut files);
     let qualified = regex::Regex::new(r#"env_registry::(env_(?:bool|tri|int|str|raw|enum|names|tri_or|internal)(?:_in)?)\(\s*(?:[^"()]*,\s*)?"([A-Za-z0-9_]+)""#).unwrap();
     let uses = regex::Regex::new(r"use crate::env_registry::(\{[^}]*\}|\w+);").unwrap();
     let word = regex::Regex::new(r"\w+").unwrap();

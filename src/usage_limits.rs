@@ -1,11 +1,15 @@
 pub mod admin_request;
 pub mod contributing;
 pub mod credit_offer;
+// Compatibility scenarios without an active CLI entry point.
+#[cfg(test)]
 pub mod credits_model;
+#[cfg(test)]
 pub mod juniper_tide;
 pub mod last_known;
 pub mod limit_ui;
 pub mod low_priority;
+#[cfg(test)]
 pub mod reset_grants;
 
 use std::future::Future;

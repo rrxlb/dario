@@ -1,14 +1,18 @@
 pub mod browser;
 pub mod clipboard;
+#[cfg(test)]
 pub mod deep_link_platform;
 pub mod images;
+#[cfg(test)]
 pub mod nonblocking;
 pub mod program_resume;
 pub mod program_status;
 pub mod progress;
 pub mod screen_reader;
 pub mod serve_watch;
+#[cfg(test)]
 pub mod spellcheck;
+#[cfg(test)]
 pub mod stall;
 
 use std::io::{Read, Write};

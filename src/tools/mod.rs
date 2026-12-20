@@ -40,7 +40,7 @@ mod artifact_page;
 mod artifact_types;
 mod artifact_autoreact;
 pub(crate) mod artifact_watch;
-mod html5;
+use dario_html as html5;
 pub mod ask_schema;
 pub mod ask_user;
 pub mod bash;

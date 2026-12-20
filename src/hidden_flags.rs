@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::path::Path;
 
 pub(crate) struct CloudFlags<'a> {

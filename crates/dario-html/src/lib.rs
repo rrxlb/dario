@@ -1,16 +1,17 @@
-pub(crate) mod tokenizer;
+//! HTML parsing and source locations for artifact rendering and validation.
+pub mod tokenizer;
 
 use tokenizer::{Attr, CharKind, Doctype, Sink, State, Tag, Token, Tokenizer};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Ns {
+pub enum Ns {
     Html,
     MathMl,
     Svg,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Loc {
+pub struct Loc {
     pub start: usize,
     pub end: usize,
     pub start_tag: (usize, usize),
@@ -19,7 +20,7 @@ pub(crate) struct Loc {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum Kind {
+pub enum Kind {
     Document,
     Fragment,
     Element { name: String, ns: Ns, attrs: Vec<Attr> },
@@ -28,7 +29,7 @@ pub(crate) enum Kind {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Node {
+pub struct Node {
     pub kind: Kind,
     pub parent: Option<usize>,
     pub children: Vec<usize>,
@@ -36,7 +37,7 @@ pub(crate) struct Node {
     pub loc: Option<Loc>,
 }
 
-pub(crate) struct Dom {
+pub struct Dom {
     pub nodes: Vec<Node>,
 }
 
@@ -130,7 +131,7 @@ impl Dom {
     }
 }
 
-pub(crate) fn char_to_byte(text: &str, index: usize) -> usize {
+pub fn char_to_byte(text: &str, index: usize) -> usize {
     text.char_indices().nth(index).map_or(text.len(), |(byte, _)| byte)
 }
 
@@ -304,7 +305,7 @@ struct Parser {
     next_state: Option<State>,
 }
 
-pub(crate) fn parse(html: &str) -> Dom {
+pub fn parse(html: &str) -> Dom {
     let chars: Vec<char> = html.chars().collect();
     let mut parser = Parser {
         dom: Dom { nodes: vec![Node { kind: Kind::Document, parent: None, children: Vec::new(), content: None, loc: None }] },

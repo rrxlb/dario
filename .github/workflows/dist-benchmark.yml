@@ -1,0 +1,71 @@
+name: Distribution benchmark
+
+# Read-only compiler experiments. These runs never qualify a release.
+on:
+  workflow_dispatch:
+    inputs:
+      units:
+        description: CLI codegen units for the two native Macs
+        type: choice
+        options: ['16', '32', '8', '1']
+        default: '16'
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    if: github.ref == 'refs/heads/main'
+    name: Measure ${{ matrix.platform }} (ThinLTO, ${{ inputs.units }} units)
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: darwin-arm64
+            runner: macos-latest
+            target: aarch64-apple-darwin
+          - platform: darwin-x64
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DIST_LTO: thin
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+      CLAUDE_RUST_RELEASES_URL: ''
+      DARIO_RELEASE_SIGNING_MODE: preview
+      UNITS: ${{ inputs.units }}
+      PLATFORM: ${{ matrix.platform }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-build
+        with:
+          toolchain: '1.100.1'
+          target: ${{ matrix.target }}
+          cache-key: benchmark-thin
+      - name: Profile native compilation
+        run: |
+          /usr/bin/time -l python3 -B scripts/release/build_dist.py \
+            --target "$TARGET" --platform "$PLATFORM" --units "$UNITS"
+      - name: Validate installation and measure the CLI
+        run: |
+          set -euo pipefail
+          binary="target/$TARGET/dist/claude"
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          python3 -B scripts/release/smoke.py "$binary" "$version"
+          python3 -B scripts/bench_runtime.py "$binary" --runs 20 | tee "$RUNNER_TEMP/runtime.tsv"
+          {
+            echo '~~~'
+            cat "$RUNNER_TEMP/runtime.tsv"
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: timings-${{ matrix.platform }}-${{ inputs.units }}
+          path: target/cargo-timings/cargo-timing.html
+          if-no-files-found: error
+          retention-days: 3

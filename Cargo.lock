@@ -571,6 +571,8 @@ dependencies = [
  "claude-embedded-search",
  "color_quant",
  "crossterm",
+ "dario-html",
+ "dario-unicode",
  "dirs",
  "encoding_rs",
  "fancy-regex",
@@ -813,6 +815,14 @@ dependencies = [
  "generic-array",
  "typenum",
 ]
+
+[[package]]
+name = "dario-html"
+version = "0.1.0"
+
+[[package]]
+name = "dario-unicode"
+version = "0.1.0"
 
 [[package]]
 name = "darling"

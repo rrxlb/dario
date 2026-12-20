@@ -70,7 +70,7 @@ jobs:
         # Keep strict mode so an incomplete scan still fails the job.
         run: >-
           semgrep scan --config tests/security/semgrep.yml --metrics=off
-          --disable-version-check --error --strict --timeout=30 --max-target-bytes=5000000 --jobs=2 src
+          --disable-version-check --error --strict --timeout=30 --max-target-bytes=5000000 --jobs=2 src crates
 
   regression:
     name: Linux security tests and isolated HTTPS

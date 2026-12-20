@@ -1,6 +1,8 @@
 #[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::sync::{Mutex, MutexGuard, Once};
+use std::sync::{Mutex, MutexGuard};
+#[cfg(unix)]
+use std::sync::Once;
 use std::thread::JoinHandle;
 
 #[cfg(unix)]
