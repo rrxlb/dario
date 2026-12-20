@@ -106,7 +106,28 @@ pub(crate) fn entry_early(args: &[String]) -> Option<i32> {
     None
 }
 
+// Only exact requests for static pages can skip the async runtime.
+// Mixed options, aliases with launch semantics and policy-dependent help
+// must go through the command parser and its guards.
+fn static_help(args: &[String]) -> Option<&'static str> {
+    let (flag, prefix) = args.split_last()?;
+    if !matches!(flag.as_str(), "-h" | "--help") {
+        return None;
+    }
+    match prefix {
+        [] => Some(crate::bundled_assets::HELP),
+        [cmd] if matches!(cmd.as_str(), "auth" | "auto-mode" | "plugin" | "plugins" | "project") => {
+            crate::subcommand_help(cmd)
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn entry(args: &[String]) -> Option<i32> {
+    if let Some(help) = static_help(args) {
+        crate::console::print_help(help);
+        return Some(0);
+    }
     if let Some(code) = background_exec_refusal(args) {
         return Some(code);
     }
@@ -397,4 +418,36 @@ fn heartbeat_interval(config: Option<&Value>) -> Result<f64, Value> {
         None => {}
     }
     if issues.is_empty() { Ok(seconds) } else { Err(Value::Array(issues)) }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::static_help;
+
+    fn page(words: &[&str]) -> Option<&'static str> {
+        static_help(&words.iter().map(|word| word.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn plain_help_uses_the_same_pages_as_the_parser() {
+        for flag in ["-h", "--help"] {
+            assert_eq!(page(&[flag]), Some(crate::bundled_assets::HELP));
+            for cmd in ["auth", "auto-mode", "plugin", "plugins", "project"] {
+                assert_eq!(page(&[cmd, flag]), Some(crate::subcommand_help(cmd).unwrap()));
+            }
+        }
+    }
+
+    #[test]
+    fn guarded_and_mixed_commands_still_use_the_parser() {
+        for args in [
+            &[][..], &["--", "--help"], &["--help", "-v"], &["--settings", "bad", "-h"],
+            &["--exec", "--help"], &["mcp", "-h"], &["auth", "login", "--help"],
+            &["logs", "--help"], &["attach", "-h"], &["workspace-trust", "--help"],
+            &["--help", "auth"], &["unknown", "-h"],
+        ] {
+            assert_eq!(page(args), None, "{args:?}");
+        }
+    }
 }

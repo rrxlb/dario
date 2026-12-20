@@ -2339,13 +2339,13 @@ fn main() {
         std::process::exit(bg_spare::run(&args));
     }
     startup_guards::profile_checkpoint("cli_entry");
-    let args: Vec<String> = argv_fast::effective_args().to_vec();
-    if let Some(code) = privacy::command(&args) {
+    let args = argv_fast::effective_args();
+    if let Some(code) = privacy::command(args) {
         std::process::exit(code);
     }
     // A lone version request, the gh shim and the computer-use helper are
     // answered before the working directory is looked at.
-    if let Some(code) = argv_fast::entry_early(&args) {
+    if let Some(code) = argv_fast::entry_early(args) {
         std::process::exit(code);
     }
     // The working directory must exist and be readable before anything else runs.
@@ -2354,10 +2354,10 @@ fn main() {
         startup_guards::write_failure_result(&problem, "cwd_unavailable");
         std::process::exit(1);
     }
-    if let Some(code) = argv_fast::entry(&args) {
+    if let Some(code) = argv_fast::entry(args) {
         std::process::exit(code);
     }
-    if let Some(rest) = daemon_cli::fast_path(&args) {
+    if let Some(rest) = daemon_cli::fast_path(args) {
         std::process::exit(daemon_cli::main(rest));
     }
     if args.len() >= 2 && args[0] == "plugin" && args[1] == "test" {
@@ -2366,7 +2366,7 @@ fn main() {
             1
         }));
     }
-    if matches!(args.as_slice(), [plugin, validate, module, ..] if plugin == "plugin" && validate == "validate" && module == "--module") {
+    if matches!(args, [plugin, validate, module, ..] if plugin == "plugin" && validate == "validate" && module == "--module") {
         std::process::exit(plugin_module_check::run(&args[3..]));
     }
     std::env::set_var("NoDefaultCurrentDirectoryInExePath", "1");
@@ -2384,9 +2384,10 @@ fn main() {
     if let Some(code) = deep_link::process_entry(&argv) {
         std::process::exit(code);
     }
+    drop(argv);
     // Taken before any thread exists, so nothing the session starts inherits it.
     bg_rv::take_env();
-    let worktree_nonce = worktree_hook_cmd::take_nonce(&args);
+    let worktree_nonce = worktree_hook_cmd::take_nonce(args);
     bg_rv::start();
     // The runtime `#[tokio::main]` builds, and one hook: a worker going idle
     // wakes the screen's loop, which rests while nothing happens and then

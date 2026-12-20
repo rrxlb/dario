@@ -186,6 +186,19 @@ Optional startup fetches, automatic plugin marketplace updates and skill synchro
 - **No on-disk PowerShell command staging on Windows.** Pre-started PowerShell helpers receive commands over a private pipe instead of a signed file in `session-env/`.
 - **Branding.** Welcome banners and window titles identify the binary as `Dario Code`.
 
+## Measuring local CLI performance
+
+Build the CLI in release mode. From the repository root, run the benchmark with Python 3.9 or later. On Windows, use `python` and `target/release/claude.exe`.
+
+```sh
+cargo build --locked --release --bin claude
+python3 scripts/bench_runtime.py --runs 50 target/release/claude
+```
+
+To compare builds, pass a saved baseline executable followed by the new one. The script verifies that each command produces identical output before alternating builds. It reports median elapsed time from launch to exit and median peak memory per process (working set on Windows, RSS on Linux and macOS).
+
+Each sample starts a new process with a warm file cache. The benchmark uses a temporary profile and an 8,000-row synthetic audit log. It covers help, version and security commands. It does not measure interactive prompt readiness or model inference.
+
 ## Upstream benchmarks
 
 These results were reported by the original Dario project before this fork’s security changes. Paired offline runs (`--model haiku`, excluding model inference time) against Claude Code 2.1.346 across 42 workloads on three hosts: macOS arm64 (Mac Studio), Linux arm64, and Linux x86_64. Dario was faster with lower peak memory across all 126 host-workload pairs.
@@ -230,7 +243,7 @@ bash scripts/test-install.sh
 bash scripts/test-security.sh
 ```
 
-The manual [CI workflow](.github/workflows/ci.yml) runs Clippy alongside the test builds. Windows x64 and Linux x64 each run both Clippy passes in release mode on a separate runner. An Intel Mac uses the Apple SDK to build the ARM64 test executable while Apple Silicon runners lint both targets. Two native Apple Silicon runners verify the checksum and architecture, then run the workflow tests and the rest of the suite in parallel. The core job also runs the security regressions.
+The manual [CI workflow](.github/workflows/ci.yml) runs Clippy alongside the test builds. Windows x64 and Linux x64 each run both Clippy passes in release mode on a separate runner. An Intel Mac uses the Apple SDK to build the ARM64 test executable while Apple Silicon runners lint both targets. Three native Apple Silicon jobs verify the checksum and architecture, then run the workflow tests, runner lifecycle tests and remaining tests in parallel. Each job checks that the groups cover the full test list exactly once. The runner lifecycle job also runs the security regressions and installer checks.
 
 Windows x64 and Apple Silicon default to the `ci` test profile. It skips optimization of the CLI test harness, keeps optimized dependencies and uses release assertion and overflow settings. Select `release` under `windows_profile` or `macos_profile` to compare fully optimized test builds. Linux tests use `release`. Shipping builds use `dist`.
 

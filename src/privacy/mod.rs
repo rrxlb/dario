@@ -7,7 +7,7 @@ mod bundle;
 mod tests;
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::io::{self, Write};
 use std::sync::{LazyLock, OnceLock};
 
 struct Preferences {
@@ -349,10 +349,17 @@ pub(crate) fn command(args: &[String]) -> Option<i32> {
             return Some(0);
         }
     }
-    let Ok(rows) = audit::entries(&crate::config::config_dir()) else {
-        eprintln!("Cannot read the private network audit log. Check file permissions and format.");
-        return Some(1);
-    };
+    let mut output = io::BufWriter::new(io::stdout().lock());
+    if let Err(error) = write_report(mode, &crate::config::config_dir(), &mut output).and_then(|()| output.flush()) {
+        if error.kind() != io::ErrorKind::BrokenPipe {
+            eprintln!("Cannot read the private network audit log. Check file permissions and format.");
+            return Some(1);
+        }
+    }
+    Some(0)
+}
+
+fn write_report(mode: &str, dir: &std::path::Path, output: &mut impl Write) -> io::Result<()> {
     match mode {
         "diagnose" => {
             let backend = match std::env::consts::OS {
@@ -360,33 +367,23 @@ pub(crate) fn command(args: &[String]) -> Option<i32> {
                 "macos" => "Seatbelt (requires sandbox-exec)",
                 _ => "unavailable on this platform",
             };
-            println!("Audit entries           {}", rows.len());
-            println!("Native sandbox          {backend}");
+            writeln!(output, "Audit entries           {}", audit::count(dir)?)?;
+            writeln!(output, "Native sandbox          {backend}")?;
         }
         "network" => {
-            let mut hosts = BTreeMap::<String, (usize, usize, u64)>::new();
-            for row in rows {
-                let totals = hosts.entry(row.host).or_default();
-                if row.decision == Decision::Allowed {
-                    totals.0 += 1;
-                    totals.2 = totals.2.saturating_add(row.kib)
-                } else {
-                    totals.1 += 1
-                }
-            }
-            println!("HOST  ALLOWED  REFUSED  APPROX_KiB");
-            for (host, (allowed, refused, kib)) in hosts {
-                println!("{host}  {allowed}  {refused}  {kib}")
+            let hosts = audit::network(dir)?;
+            writeln!(output, "HOST  ALLOWED  REFUSED  APPROX_KiB")?;
+            for (host, totals) in hosts {
+                writeln!(output, "{host}  {}  {}  {}", totals.allowed, totals.refused, totals.kib)?;
             }
         }
-        _ => {
-            for row in rows {
-                println!(
-                    "{}",
-                    serde_json::to_string(&row).expect("audit fields are serializable")
-                )
+        "audit-log" => {
+            for row in audit::entries(dir)? {
+                serde_json::to_writer(&mut *output, &row)?;
+                output.write_all(b"\n")?;
             }
         }
+        _ => return Err(io::ErrorKind::InvalidInput.into()),
     }
-    Some(0)
+    Ok(())
 }
