@@ -81,7 +81,7 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           target: aarch64-apple-darwin
           cache-key: cross-macos-${{ inputs.macos_profile }}
-      - name: Verify test artifact selection
+      - name: Verify build failure handling and test artifact selection
         run: python3 -B scripts/ci/test_apple_test_binary.py
       - name: Compile Apple Silicon test binary
         id: build
@@ -89,10 +89,7 @@ jobs:
           PROFILE: ${{ inputs.macos_profile }}
         run: |
           set -euo pipefail
-          /usr/bin/time -l cargo test --locked --profile "$PROFILE" --jobs 3 \
-            --target aarch64-apple-darwin --no-run --message-format=json-render-diagnostics \
-            > "$RUNNER_TEMP/cargo-tests.jsonl"
-          exe=$(python3 scripts/ci/apple_test_binary.py < "$RUNNER_TEMP/cargo-tests.jsonl")
+          exe=$(python3 -B scripts/ci/apple_test_binary.py "$PROFILE")
           [[ "$(lipo -archs "$exe")" == arm64 ]]
           cp "$exe" "$RUNNER_TEMP/claude-tests"
           echo "sha256=$(shasum -a 256 "$exe" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"

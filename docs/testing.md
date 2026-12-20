@@ -28,6 +28,8 @@ The manual [CI workflow](../.github/workflows/ci.yml) runs Clippy alongside the 
 
 Windows x64 and Apple Silicon default to the `ci` test profile. It skips optimization of the CLI test harness, keeps optimized dependencies and uses release assertion and overflow settings. Select `release` under `windows_profile` or `macos_profile` to compare fully optimized test builds. Linux tests use `release`. Shipping builds use `dist`.
 
+The ARM64 test build uses two Cargo jobs at reduced CPU priority to leave room for the hosted runner. During compilation, check the minute-by-minute samples of aggregate rustc resident memory, available disk and system swap in the build log. A missing sample is informational. A failed compiler still fails the job. If GitHub reports a runner disconnect, rerun the compile job to rebuild the artifact and run all three dependent suites on fresh runners.
+
 Measure total CI time from workflow dispatch to completion, including queue time. For Apple Silicon, measure from the earliest ARM64 lint or build start through the last ARM64 job finish, including the artifact transfer. Compare cache hits and check test names and outcomes for both the security and full suites.
 
 The [Security workflow](../.github/workflows/security.yml) runs on pushes to `main`, weekly and on demand. It checks dependency advisories and sources, scans Git history for secrets, checks Rust code with Semgrep and Clippy, and runs the security suite on Linux. Its isolated HTTPS test uses two loopback listeners, a disposable certificate authority and synthetic credentials. See the [security test guide](../tests/security/README.md) for the 12 required scenarios and instructions for replaying a fuzz run.
