@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import assemble
 from verify import verify
+from check_preview import check_preview
 
 
 class ReleaseTests(unittest.TestCase):
@@ -75,6 +76,44 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "already exists"):
             self.build("--preview")
         self.assertTrue((assets / "manifest.json").is_file())
+
+    def test_preview_checks_both_layouts_and_exact_build_identity(self):
+        assets = self.build("--preview")
+
+        def check():
+            return check_preview(self.dist, self.out, self.version, self.commit, self.date)
+
+        self.assertEqual(check(), len(assemble.PLATFORMS))
+        with self.assertRaisesRegex(ValueError, "metadata"):
+            check_preview(self.dist, self.out, self.version, "b" * 40, self.date)
+        for path in [
+            assets / "SHA256SUMS", assets / "manifest.json",
+            assets / "claude-win32-arm64.exe.zst",
+            self.out / "bucket" / "latest",
+            self.out / "bucket" / self.version / "darwin-x64" / "claude",
+            self.dist / "linux-arm64" / "claude",
+        ]:
+            with self.subTest(path=path):
+                original = path.read_bytes()
+                path.write_bytes(original + b" ")
+                with self.assertRaises(ValueError):
+                    check()
+                path.write_bytes(original)
+        (assets / "manifest.json.raw-sig.json").write_text("{}")
+        with self.assertRaisesRegex(ValueError, "layout"):
+            check()
+
+    def test_partial_preview_must_be_explicit_at_both_stages(self):
+        target = self.dist / "win32-arm64"
+        (target / "claude.exe").unlink()
+        target.rmdir()
+        with self.assertRaises(SystemExit):
+            self.build("--preview")
+        self.build("--preview", "--allow-partial")
+        args = self.dist, self.out, self.version, self.commit, self.date
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            check_preview(*args)
+        self.assertEqual(check_preview(*args, allow_partial=True), len(assemble.PLATFORMS) - 1)
 
     def test_unsigned_builds_are_preview_only(self):
         with self.assertRaisesRegex(SystemExit, "signing key is required"):

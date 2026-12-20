@@ -1,10 +1,10 @@
 # Releasing Dario Code
 
-Use the **Release** workflow with `publish` off for an unsigned preview. It builds the eight targets from the selected commit and can assemble partial results with `allow_partial`. Preview artifacts are for testing only.
+Use the **Release** workflow with `publish` off for an unsigned preview. It builds the eight targets from the selected commit and can assemble partial results with `allow_partial`. Leave `allow_partial` and `npm` off for a full rehearsal. Preview artifacts are unsigned, for testing only. Every build installs its own CLI in a temporary directory and checks version, help, profile persistence, offline refusals, malformed settings and removal. After compression and round-trip checks, the preview checker compares both layouts with the original builds, checks the two manifests and recomputes `SHA256SUMS`. These checks verify consistency within a run. Only the signed verifier can establish publisher identity.
 
 ## Before the first release
 
-1. Protect `main` and the `v*` tags. Restrict who can create release tags and block tag updates and deletions. The release workflow requires a protected tag pointing to the current protected `main` commit and a successful **CI** run for that exact commit.
+1. Protect `main` and the `v*` tags. Restrict who can create release tags and block tag updates and deletions. The release workflow requires a protected tag pointing to the current protected `main` commit and successful **CI** and **Security** runs for that exact commit.
 2. Create a [GitHub environment](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) named `release`. Restrict it to release tags, add required reviewers and enable **Prevent self-review**. Do not provision signing secrets if these protections are unavailable.
 3. Generate a dedicated RSA key pair outside the checkout. Use a 3072-bit or 4096-bit key. Export just the public key in SPKI PEM format with `openssl pkey -in <private-key-path> -pubout -out scripts/release/manifest-public.pem`. Independently confirm the fingerprint and review the key change before tagging. The checked-in placeholder disables self-updates.
 4. Store the private PEM as `MANIFEST_SIGNING_KEY` in the `release` environment only. Keep private keys and certificates out of the repository, caches and artifacts. Provision the other environment secrets below.
@@ -18,7 +18,7 @@ Use the **Release** workflow with `publish` off for an unsigned preview. It buil
 
 ## Publish
 
-Run **CI** on `main`. After it passes, tag that commit with the exact stable version from `Cargo.toml`, such as `v2.1.346`. Dispatch **Release** on that tag with `publish` enabled. Leave `allow_partial` off. Check the commit and CI results before approving the environment jobs.
+Check **Security** and run **CI** on `main`. After it passes, tag that commit with the exact stable version from `Cargo.toml`, such as `v2.1.346`. Dispatch **Release** on that tag with `publish` enabled. Leave `allow_partial` off. Check the commit and CI results before approving the environment jobs.
 
 The build jobs use read-only access. Separate jobs sign Windows and macOS executables and require successful Apple notarization. The assembly job signs the manifests covering both the plain and zstd-compressed binaries. The publishing job verifies the downloaded files again and creates a new release. It never overwrites an existing release. A tag push alone does not publish.
 

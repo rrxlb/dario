@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 424" width="1140" height="424" role="img" aria-labelledby="title desc">
+  <title id="title">dario security status</title>
+  <desc id="desc">Excerpt from a fresh profile. Hardened execution is on. Optional uploads require confirmation. Background fetch and plugin and skill sync are off. The local network audit has a 1 MiB limit.</desc>
+  <defs>
+    <linearGradient id="base" x2="1" y2=".6">
+      <stop stop-color="#1a1c23"/><stop offset="1" stop-color="#0e1017"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#ff865e" stop-opacity=".22"/><stop offset="1" stop-color="#ff865e" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ember" x2=".3" y2="1">
+      <stop stop-color="#ffd7ae"/><stop offset=".48" stop-color="#ff946d"/><stop offset="1" stop-color="#eb604e"/>
+    </linearGradient>
+    <pattern id="grid" width="19" height="19" patternUnits="userSpaceOnUse">
+      <circle cx="3" cy="3" r="1.25" fill="#ffb38b" opacity=".35"/>
+    </pattern>
+    <path id="spark" d="M-3-12h6v9h9v6H3v9h-6V3h-9v-6h9z"/>
+  </defs>
+  <rect x="1" y="1" width="1138" height="422" rx="22" fill="url(#base)" stroke="#373941" stroke-width="2"/>
+  <path stroke="#363840" d="M2 58h1136"/>
+  <circle cx="35" cy="30" r="7" fill="#ff876f"/>
+  <circle cx="60" cy="30" r="7" fill="#f4be70"/>
+  <circle cx="85" cy="30" r="7" fill="#88d6b0"/>
+  <g font-family="Consolas, 'Liberation Mono', monospace" font-size="23" fill="#c0c5d1">
+    <text x="570" y="36" text-anchor="middle" fill="#a6acbc" font-size="18">~/workspace</text>
+    <path d="m43 96 9 9-9 9" fill="none" stroke="#ff9979" stroke-width="4"/>
+    <text x="72" y="113" fill="#f6f3ed" font-weight="bold">dario security status</text>
+    <text x="40" y="164" fill="#ffad8b" xml:space="preserve">Dario Code   /   Privacy and security</text>
+    <text x="40" y="213">Hardened execution<tspan x="350" fill="#92edbe">on</tspan></text>
+    <text x="40" y="238" fill="#9da4b1">…</text>
+    <text x="40" y="275">Optional uploads<tspan x="350" fill="#f6d49e">confirmation required</tspan></text>
+    <text x="40" y="310">Background fetch<tspan x="350" fill="#92edbe">off</tspan></text>
+    <text x="40" y="345">Plugin and skill sync<tspan x="350" fill="#92edbe">off</tspan></text>
+    <text x="40" y="380">Network audit<tspan x="350" fill="#f6f3ed">local, 1 MiB limit</tspan></text>
+  </g>
+  <ellipse cx="908" cy="238" rx="228" ry="184" fill="url(#glow)"/>
+  <rect x="703" y="80" width="397" height="317" fill="url(#grid)"/>
+  <g transform="translate(907 242)">
+    <path fill="url(#ember)" d="M-18-108h36v12h24v12h36v12h18v96H84v24H72v12H60v12H48v12H30v12H12v12h-24V96h-18V84h-18V72h-12V60h-12V48h-12V24h-12v-96h18v-12h36v-12h24z"/>
+    <path fill="#251e22" d="M-12-84h24v12h30v12h30V12H60v24H48v12H36v12H18v12H-18V60h-18V48h-12V36h-12V12h-12v-72h30v-12h30z"/>
+    <path fill="#ffb28c" d="M-12-36h24v12h12V0H12v24h-24V0h-12v-24h12z"/>
+    <g fill="#ffd0aa">
+      <use href="#spark" x="-134" y="-56"/><use href="#spark" x="121" y="57"/>
+      <use href="#spark" transform="translate(95 -98) scale(.6)"/>
+      <use href="#spark" transform="translate(-88 86) scale(.55)"/>
+    </g>
+  </g>
+</svg>
