@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.1.347 (unreleased)
 
 This fork currently supports local installation from source. Unsigned workflow previews are for verification only.
 
@@ -13,6 +13,8 @@ This fork currently supports local installation from source. Unsigned workflow p
 
 ### Performance and reliability
 
+- The self-hosted runner reports occupied health ports and falls back to IPv4 when IPv6 is unavailable.
+- Apple Silicon CI records compiler memory use and retries interrupted artifact transfers once.
 - Static help and streaming audit processing reduce startup work and memory use. See the [paired measurements](README.md#performance).
 - Native distribution builds exercise the local installer, upgrades, offline restrictions, invalid policy handling and uninstall in isolated profiles.
 - Full previews check all eight platform builds against the manifests, checksums and both artifact layouts. Publication requires successful CI and Security runs on the selected commit alongside the [signing and review prerequisites](scripts/release/README.md).

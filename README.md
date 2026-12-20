@@ -24,7 +24,7 @@ This [fork of Dario](https://github.com/dario-codes/dario) puts security and pri
 
 ## Install from source
 
-This fork has no published binaries yet. The commands below build from the locked dependencies and leave any existing `claude` command alone.
+**[v2.1.347](CHANGELOG.md) is in testing.** This fork has no published binaries yet. Build from the locked dependencies with the commands below. They leave any existing `claude` command alone. Unsigned workflow artifacts are for verification only.
 
 Install Git, Rust 1.100 or later and a C/C++ toolchain. Use Xcode Command Line Tools on macOS, GCC or Clang on Linux, or Visual Studio Build Tools with the C++ workload on Windows.
 

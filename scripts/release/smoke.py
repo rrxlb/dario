@@ -14,7 +14,7 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def exercise(source, version, home):
+def exercise(source, version, home, previous=None):
     windows = os.name == "nt"
     suffix = ".exe" if windows else ""
     dest = home / "local bin"
@@ -45,15 +45,16 @@ def exercise(source, version, home):
     if windows:
         installer = ["pwsh.exe", "-NoProfile", "-NonInteractive", "-File", ROOT / "install.ps1",
                      "-Dir", dest, "-NoPathUpdate"]
-        install = [*installer, "-NoAliasClaude", "-Local", source]
+        install = [*installer, "-NoAliasClaude", "-Local"]
         uninstall = [*installer, "-Uninstall"]
     else:
         installer = ["sh", ROOT / "install.sh", "--dir", dest]
-        install = [*installer, "--no-alias-claude", "--local", source]
+        install = [*installer, "--no-alias-claude", "--local"]
         uninstall = [*installer, "--uninstall"]
 
-    run(*install)
-    require(run(cli, "--version")[0].split()[0] == version, "Unexpected installed version")
+    first, initial_version = previous or (source, version)
+    run(*install, first)
+    require(run(cli, "--version")[0].split()[0] == initial_version, "Unexpected installed version")
     require(run(cli, "--help")[0].startswith("Usage: dario "), "Root help missing")
     require("auth" in run(cli, "auth", "--help")[0], "Authentication help missing")
     require("Hardened execution      on" in run(cli, "security", "status")[0], "Hardening disabled")
@@ -64,7 +65,11 @@ def exercise(source, version, home):
     policy = profile / "security.json"
     policy.write_text(json.dumps(settings), encoding="utf-8")
     policy.chmod(0o600)
-    run(*install)
+    run(*install, home / "missing-upgrade", expected=1)
+    require(run(cli, "--version")[0].split()[0] == initial_version, "Failed upgrade broke the CLI")
+    require(json.loads(run(cli, "security", "export")[0]) == settings, "Failed upgrade changed policy")
+    run(*install, source)
+    require(run(cli, "--version")[0].split()[0] == version, "Upgrade did not install the selected version")
     require(json.loads(run(cli, "security", "export")[0]) == settings, "Upgrade changed policy")
     for args in (("--help",), ("--version",), ("security", "diagnose")):
         run(cli, *args)
@@ -76,6 +81,8 @@ def exercise(source, version, home):
     out, error = run(cli, "--help", expected=1)
     require(not out and "Cannot load security.json" in error and "private-test-marker" not in error,
             "Invalid policy did not fail privately")
+    policy.write_text(json.dumps(settings), encoding="utf-8")
+    require(json.loads(run(cli, "security", "export")[0]) == settings, "Policy restoration failed")
     run(*uninstall)
     require(not cli.exists() and alias.read_bytes() == b"existing install" and policy.is_file(),
             "Uninstall must remove only Dario")
@@ -86,6 +93,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("version")
+    parser.add_argument("--upgrade-from", nargs=2, metavar=("BINARY", "VERSION"),
+                        help="Install a trusted older build first, then upgrade in place")
     args = parser.parse_args()
+    previous = None
+    if args.upgrade_from:
+        old, old_version = args.upgrade_from
+        previous = (Path(old).resolve(strict=True), old_version)
     with tempfile.TemporaryDirectory(prefix="dario-release-") as tmp:
-        exercise(args.binary.resolve(strict=True), args.version, Path(tmp).resolve())
+        exercise(args.binary.resolve(strict=True), args.version, Path(tmp).resolve(), previous)

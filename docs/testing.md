@@ -34,10 +34,10 @@ Measure total CI time from workflow dispatch to completion, including queue time
 
 The [Security workflow](../.github/workflows/security.yml) runs on pushes to `main`, weekly and on demand. It checks dependency advisories and sources, scans Git history for secrets, checks Rust code with Semgrep and Clippy, and runs the security suite on Linux. Its isolated HTTPS test uses two loopback listeners, a disposable certificate authority and synthetic credentials. See the [security test guide](../tests/security/README.md) for the 12 required scenarios and instructions for replaying a fuzz run.
 
-Test release assembly with Python 3.9 or later, OpenSSL 3 and zstd on your PATH. The tests create disposable keys and small files for each platform, then verify that altered files are rejected.
+Test the release gates and assembly with Python 3.9 or later, Git with SSH signing support, OpenSSH, OpenSSL 3 and zstd on your PATH. The tests use temporary repositories, disposable keys and synthetic files. They cover tag identity, approval, branch movement, preview completeness and altered artifacts.
 
 ```sh
-python3 -B scripts/release/test_release.py
+python3 -B -m unittest discover -s scripts/release -p 'test_*.py' -v
 ```
 
 Run the full Rust test suite separately.

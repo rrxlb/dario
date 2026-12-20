@@ -1,6 +1,6 @@
 [package]
 name = "claude-code-rust"
-version = "2.1.346"
+version = "2.1.347"
 edition = "2021"
 description = "Dario Code: a native Rust coding agent CLI compatible with Claude Code"
 license = "MIT"

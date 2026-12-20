@@ -9,6 +9,10 @@ on:
         description: Publish the selected protected tag after release review
         type: boolean
         default: false
+      confirm_commit:
+        description: Full reviewed main commit for publication (leave blank for previews)
+        type: string
+        default: ''
       allow_partial:
         description: Assemble from whichever targets built (never publishes).
         type: boolean
@@ -32,6 +36,8 @@ env:
   CARGO_INCREMENTAL: '0'
   # The reference macOS binaries declare macOS 13.0 as their minimum.
   MACOSX_DEPLOYMENT_TARGET: '13.0'
+  CONFIRM_COMMIT: ${{ inputs.confirm_commit }}
+  ALLOW_PARTIAL: ${{ inputs.allow_partial }}
   # The reference Windows binaries import no VC++ runtime DLL; link it statically.
   CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
   CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
@@ -63,8 +69,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PUBLISH: ${{ inputs.publish }}
-          ALLOW_PARTIAL: ${{ inputs.allow_partial }}
-          PROTECTED: ${{ github.ref_protected }}
         run: |
           set -euo pipefail
           commit=$(git rev-parse HEAD)
@@ -72,17 +76,10 @@ jobs:
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           if [ "$PUBLISH" = true ]; then
-            [[ "$GITHUB_REPOSITORY" = rrxlb/dario && "$PROTECTED" = true && "$ALLOW_PARTIAL" != true ]]
-            [[ "$GITHUB_REF" = "refs/tags/v$version" ]]
-            gh api "repos/$GITHUB_REPOSITORY/branches/main" |
-              jq -e --arg sha "$commit" '.protected == true and .commit.sha == $sha'
-            gh api "repos/$GITHUB_REPOSITORY/environments/release" |
-              jq -e 'any(.protection_rules[]; .type == "required_reviewers" and .prevent_self_review == true)'
-            for workflow in ci.yml security.yml; do
-              gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?head_sha=$commit&branch=main&per_page=1" |
-                jq -e --arg sha "$commit" '.workflow_runs[0] | .head_sha == $sha and .conclusion == "success"'
-            done
-            python3 -c 'from scripts.release.assemble import PUBLIC_KEY, pinned_hash; pinned_hash(PUBLIC_KEY)'
+            python3 -B scripts/release/policy.py "$version" "$commit"
+          elif [ -n "$CONFIRM_COMMIT" ]; then
+            echo "::error::Leave the publication confirmation blank for previews"
+            exit 1
           fi
           {
             echo "commit=$commit"
@@ -217,10 +214,31 @@ jobs:
           if-no-files-found: error
           retention-days: 2
 
-  sign:
-    name: sign (${{ matrix.platform }})
+  authorize:
+    name: Confirm owner approval before signing
     needs: [prepare, build]
     if: needs.prepare.outputs.publish == 'true'
+    environment: release
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
+      - name: Require an actual review on this run and recheck the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+        run: python3 -B scripts/release/policy.py "$VERSION" "$COMMIT" --approved
+
+  sign:
+    name: sign (${{ matrix.platform }})
+    needs: [prepare, build, authorize]
+    if: needs.prepare.outputs.publish == 'true' && needs.authorize.result == 'success'
     environment: release
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -383,7 +401,6 @@ jobs:
         env:
           COMMIT: ${{ needs.prepare.outputs.commit }}
           BUILD_DATE: ${{ needs.prepare.outputs.build_date }}
-          ALLOW_PARTIAL: ${{ inputs.allow_partial }}
           PUBLISH: ${{ inputs.publish }}
           MANIFEST_SIGNING_KEY: ${{ inputs.publish && secrets.MANIFEST_SIGNING_KEY || '' }}
         run: |
@@ -447,6 +464,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read
     env:
       TAG: ${{ needs.prepare.outputs.tag }}
       VERSION: ${{ needs.prepare.outputs.version }}
@@ -469,7 +487,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$COMMIT" ]]
+          python3 -B scripts/release/policy.py "$VERSION" "$COMMIT" --approved
           gh release create "$TAG" --verify-tag --title "Dario Code $VERSION" --notes-file release/notes.md release/assets/*
 
   npm:

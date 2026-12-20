@@ -159,7 +159,9 @@ mod tests {
             "2.1.346 /plugin-authoring --model haiku",
         );
         let (header, body) = types.split_once('\n').unwrap();
-        assert_eq!(header, format!("// Written by Claude Code {}.", crate::config::VERSION));
+        // This is the generator version of the pinned upstream asset. Fork
+        // patch releases do not regenerate the Claude Code declarations.
+        assert_eq!(header, "// Written by Claude Code 2.1.346.");
         let api = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/bundle/claude-code.d.ts")
         ).unwrap();
