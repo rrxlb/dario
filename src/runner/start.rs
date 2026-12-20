@@ -263,6 +263,9 @@ pub(super) fn errno_name(error: &std::io::Error) -> String {
         Some(30) => "EROFS",
         Some(libc::ELOOP) => "ELOOP",
         Some(libc::ENAMETOOLONG) => "ENAMETOOLONG",
+        Some(libc::EADDRINUSE) => "EADDRINUSE",
+        Some(libc::EADDRNOTAVAIL) => "EADDRNOTAVAIL",
+        Some(libc::EAFNOSUPPORT) => "EAFNOSUPPORT",
         _ => "EIO",
     }
     .to_string()
@@ -1134,8 +1137,12 @@ pub async fn run(args: &[String]) -> i32 {
         options.capacity,
         order_issued_at.and_then(|iat| super::health::seconds_since_issue(iat, registered_date.as_deref())),
     ));
-    let health_server = if options.health_port > 0 { super::health::listen(options.health_port, health.clone(), log.clone()).await } else { None };
-    let health_port = if health_server.is_some() { options.health_port } else { 0 };
+    let health_server = if options.health_port > 0 {
+        super::health::listen(options.health_port as u16, health.clone(), log.clone()).await
+    } else {
+        None
+    };
+    let health_port = health_server.as_ref().map_or(0, |(port, _)| i64::from(*port));
     let host_dir = super::host_config::source_dir(|name| options.env(name));
     let host_snapshot = super::host_snapshot::capture_for_runner(
         &host_dir,
@@ -1252,7 +1259,7 @@ pub async fn run(args: &[String]) -> i32 {
     if let Some(taken) = &host_snapshot {
         super::host_snapshot::remove(taken);
     }
-    if let Some(server) = health_server {
+    if let Some((_, server)) = health_server {
         server.abort();
     }
     if let Some(listener) = egress {

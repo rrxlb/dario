@@ -596,7 +596,11 @@ fn local(peer: &std::net::SocketAddr) -> bool {
     }
 }
 
-fn listen_message(error: &std::io::Error, port: i64) -> String {
+fn ipv6_unavailable(error: &std::io::Error) -> bool {
+    matches!(crate::platform::errno(error), Some(libc::EAFNOSUPPORT | libc::EADDRNOTAVAIL))
+}
+
+fn listen_message(error: &std::io::Error, port: u16) -> String {
     let code = super::start::errno_name(error);
     let words = match code.as_str() {
         "EADDRINUSE" => "address already in use".to_string(),
@@ -683,11 +687,10 @@ async fn serve_one(mut stream: tokio::net::TcpStream, peer: std::net::SocketAddr
     let _ = stream.shutdown().await;
 }
 
-pub(super) async fn listen(port: i64, health: std::sync::Arc<Health>, log: super::start::Log) -> Option<tokio::task::JoinHandle<()>> {
-    let bound = match tokio::net::TcpListener::bind(("::", port as u16)).await {
-        Ok(listener) => Ok(listener),
-        Err(error) if super::start::errno_name(&error) == "EAFNOSUPPORT" || super::start::errno_name(&error) == "EADDRNOTAVAIL" => tokio::net::TcpListener::bind(("0.0.0.0", port as u16)).await,
-        Err(error) => Err(error),
+pub(super) async fn listen(port: u16, health: std::sync::Arc<Health>, log: super::start::Log) -> Option<(u16, tokio::task::JoinHandle<()>)> {
+    let bound = match tokio::net::TcpListener::bind(("::", port)).await {
+        Err(error) if ipv6_unavailable(&error) => tokio::net::TcpListener::bind(("0.0.0.0", port)).await,
+        other => other,
     };
     let listener = match bound {
         Ok(listener) => listener,
@@ -696,12 +699,14 @@ pub(super) async fn listen(port: i64, health: std::sync::Arc<Health>, log: super
             return None;
         }
     };
-    log.line(&format!("[runner:health] /healthz and /metrics listening on :{port}"));
-    Some(tokio::spawn(async move {
+    let bound = listener.local_addr().map(|addr| addr.port()).unwrap_or(port);
+    log.line(&format!("[runner:health] /healthz and /metrics listening on :{bound}"));
+    let server = tokio::spawn(async move {
         while let Ok((stream, peer)) = listener.accept().await {
             tokio::spawn(serve_one(stream, peer, health.clone(), log.clone()));
         }
-    }))
+    });
+    Some((bound, server))
 }
 
 #[cfg(test)]
@@ -818,15 +823,41 @@ mod tests {
         assert_eq!(seconds_since_issue(1_800_000_000.0, None), None);
     }
 
+    #[test]
+    fn only_unavailable_ipv6_triggers_ipv4_fallback() {
+        for code in [libc::EAFNOSUPPORT, libc::EADDRNOTAVAIL] {
+            assert!(ipv6_unavailable(&std::io::Error::from_raw_os_error(code)));
+        }
+        for code in [libc::EADDRINUSE, libc::EACCES, libc::EMFILE] {
+            assert!(!ipv6_unavailable(&std::io::Error::from_raw_os_error(code)));
+        }
+    }
+
+    async fn start_test_server(health: std::sync::Arc<Health>) -> (u16, tokio::task::JoinHandle<()>) {
+        // Let the server reserve its own port. Dropping a separate probe before
+        // starting the server lets a parallel test claim the port in between.
+        let log = super::super::start::Log::quiet();
+        let (port, server) = listen(0, health, log.clone()).await.unwrap_or_else(|| panic!("{:#?}", log.lines()));
+        assert_ne!(port, 0);
+        assert!(log.lines().iter().any(|l| l == &format!("[runner:health] /healthz and /metrics listening on :{port}")), "{:#?}", log.lines());
+        (port, server)
+    }
+
+    #[tokio::test]
+    async fn an_occupied_health_port_is_reported_without_replacing_the_listener() {
+        let health = std::sync::Arc::new(Health::new("runner_9", "h", 1, None));
+        let (port, server) = start_test_server(health.clone()).await;
+        let log = super::super::start::Log::quiet();
+        assert!(listen(port, health, log.clone()).await.is_none());
+        assert!(log.lines().iter().any(|line| line.contains("EADDRINUSE")), "{:#?}", log.lines());
+        assert!(!server.is_finished());
+        server.abort();
+    }
+
     #[tokio::test]
     async fn the_page_answers_healthz_metrics_and_takes_child_metrics_from_this_machine() {
-        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = probe.local_addr().unwrap().port();
-        drop(probe);
         let health = std::sync::Arc::new(Health::new("runner_9", "h", 1, None));
-        let log = super::super::start::Log::quiet();
-        let server = listen(i64::from(port), health.clone(), log.clone()).await.expect("listening");
-        assert!(log.lines().iter().any(|l| l == &format!("[runner:health] /healthz and /metrics listening on :{port}")), "{:#?}", log.lines());
+        let (port, server) = start_test_server(health).await;
         let ask = |request: String| async move {
             let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
             stream.write_all(request.as_bytes()).await.unwrap();
