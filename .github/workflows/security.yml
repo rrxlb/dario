@@ -66,9 +66,11 @@ jobs:
         run: cargo deny --locked check bans sources
       - name: Check TLS, credential redirects and logging
         if: ${{ !cancelled() }}
+        # The logging rule can exceed five seconds on src/tui/mod.rs.
+        # Keep strict mode so an incomplete scan still fails the job.
         run: >-
           semgrep scan --config tests/security/semgrep.yml --metrics=off
-          --disable-version-check --error --strict --max-target-bytes=5000000 --jobs=2 src
+          --disable-version-check --error --strict --timeout=30 --max-target-bytes=5000000 --jobs=2 src
 
   regression:
     name: Linux security tests and isolated HTTPS

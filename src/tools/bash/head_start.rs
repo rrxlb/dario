@@ -300,16 +300,26 @@ mod tests {
                 .args(["-NoProfile", "-NonInteractive", "-Command", WAIT])
                 .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
                 .kill_on_drop(true).spawn().unwrap();
-            let mut input = child.stdin.take().unwrap();
-            input.write_i32_le(script.len() as i32 + extra).await.unwrap();
-            input.write_all(script).await.unwrap();
-            drop(input);
-            let result = tokio::time::timeout(Duration::from_secs(10), child.wait_with_output()).await.unwrap().unwrap();
+            // Match the real handover. A busy Windows runner can spend more
+            // than ten seconds starting PowerShell before it reads any input.
+            let ready = tokio::time::timeout(Duration::from_secs(30), child.stdout.as_mut().unwrap().read_u8())
+                .await.expect("PowerShell did not signal readiness").expect("PowerShell closed its readiness pipe");
+            assert_eq!(ready, 1, "unexpected PowerShell readiness byte");
+
+            let handover = async {
+                let mut input = child.stdin.take().unwrap();
+                input.write_i32_le(script.len() as i32 + extra).await?;
+                input.write_all(script).await?;
+                drop(input);
+                child.wait_with_output().await
+            };
+            let result = tokio::time::timeout(Duration::from_secs(10), handover)
+                .await.expect("PowerShell did not finish after handover").unwrap();
             if extra == 0 {
-                assert_eq!(result.stdout, b"\x01firstsecond");
+                assert_eq!(result.stdout, b"firstsecond");
                 assert!(result.status.success());
             } else {
-                assert_eq!(String::from_utf8(result.stdout).unwrap().trim_end(), "\x01This command did not run. The shell stopped waiting. Run it again.");
+                assert_eq!(String::from_utf8(result.stdout).unwrap().trim_end(), "This command did not run. The shell stopped waiting. Run it again.");
                 assert_eq!(result.status.code(), Some(126));
             }
         }

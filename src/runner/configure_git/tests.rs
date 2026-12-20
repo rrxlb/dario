@@ -98,8 +98,23 @@ fn the_commit_message_hook_names_the_sessions_account_as_co_author() {
     let run = |email: &str| {
         let message = dir.join("MSG");
         std::fs::write(&message, "Fix the parser\n").unwrap();
-        let status = std::process::Command::new(&hook).arg(&message).current_dir(&dir).env("CCR_SESSION_ACCOUNT_EMAIL", email).env("GIT_CONFIG_GLOBAL", "/dev/null").status().unwrap();
-        assert!(status.success());
+        let mut command = std::process::Command::new(&hook);
+        command.arg(&message).current_dir(&dir)
+            .env("CCR_SESSION_ACCOUNT_EMAIL", email)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null");
+        // A concurrent fork may still hold the fixture's write descriptor
+        // until exec. Retry only a refused spawn, never a running hook.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut child = loop {
+            match command.spawn() {
+                Ok(child) => break child,
+                Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy && std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(error) => panic!("could not start commit-msg hook: {error}"),
+            }
+        };
+        assert!(child.wait().unwrap().success());
         std::fs::read_to_string(&message).unwrap()
     };
     assert_eq!(run("alice@example.com"), "Fix the parser\n\nCo-authored-by: alice <alice@example.com>\n");
