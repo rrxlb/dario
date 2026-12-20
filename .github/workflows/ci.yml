@@ -111,7 +111,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [core, workflows]
+        suite: [core, workflows, runner]
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -122,7 +122,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Check local installation and upgrades
-        if: matrix.suite == 'core'
+        if: matrix.suite == 'runner'
         run: bash scripts/test-install.sh
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -139,7 +139,7 @@ jobs:
           [[ "$(lipo -archs "$TEST_EXE")" == arm64 ]]
           chmod 700 "$TEST_EXE"
       - name: Security regressions
-        if: matrix.suite == 'core'
+        if: matrix.suite == 'runner'
         run: bash scripts/test-security.sh --binary "$TEST_EXE"
       - name: Test
         if: ${{ !cancelled() && steps.verify.outcome == 'success' }}

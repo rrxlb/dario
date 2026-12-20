@@ -3,9 +3,15 @@ import argparse
 import os
 import subprocess
 
-# Deeply nested workflow parser tests otherwise run near the end of the suite.
-FILTER = "workflow"
-SUITES = {"core": ["--skip", FILTER], "workflows": [FILTER]}
+# Deep workflow inputs and runner lifecycle timeouts dominate different
+# portions of the suite. A test matching both goes to the workflows job.
+WORKFLOW = "workflow"
+RUNNER = "runner::work::"
+SUITES = {
+    "workflows": [WORKFLOW],
+    "runner": [RUNNER, "--skip", WORKFLOW],
+    "core": ["--skip", WORKFLOW, "--skip", RUNNER],
+}
 
 
 def list_tests(binary, filters):
