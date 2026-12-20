@@ -106,8 +106,12 @@ jobs:
           retention-days: 1
 
   apple-test:
-    name: test (darwin-arm64)
+    name: test (darwin-arm64, ${{ matrix.suite }})
     needs: apple-build
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [core, workflows]
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -118,12 +122,14 @@ jobs:
         with:
           persist-credentials: false
       - name: Check local installation and upgrades
+        if: matrix.suite == 'core'
         run: bash scripts/test-install.sh
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.apple-build.outputs.artifact }}
           path: target/apple-ci
       - name: Verify native host and same-run test binary
+        id: verify
         env:
           EXPECTED: ${{ needs.apple-build.outputs.sha256 }}
         run: |
@@ -133,16 +139,18 @@ jobs:
           [[ "$(lipo -archs "$TEST_EXE")" == arm64 ]]
           chmod 700 "$TEST_EXE"
       - name: Security regressions
-        id: security
+        if: matrix.suite == 'core'
         run: bash scripts/test-security.sh --binary "$TEST_EXE"
       - name: Test
-        if: ${{ !cancelled() && steps.security.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
+        env:
+          SUITE: ${{ matrix.suite }}
         run: |
           set -euo pipefail
           sandbox="$RUNNER_TEMP/test-home"
           mkdir -p "$sandbox/cfg" "$sandbox/xdg"
           HOME="$sandbox" USERPROFILE="$sandbox" CLAUDE_CONFIG_DIR="$sandbox/cfg" XDG_CONFIG_HOME="$sandbox/xdg" \
-            "$TEST_EXE"
+            python3 -B scripts/ci/run_apple_tests.py "$TEST_EXE" "$SUITE"
 
   native-lint:
     name: clippy (${{ matrix.platform }})

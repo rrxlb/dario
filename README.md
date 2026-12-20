@@ -230,7 +230,7 @@ bash scripts/test-install.sh
 bash scripts/test-security.sh
 ```
 
-The manual [CI workflow](.github/workflows/ci.yml) runs Clippy alongside the test builds. Windows x64 and Linux x64 each run both Clippy passes in release mode on a separate runner. An Intel Mac uses the Apple SDK to build the ARM64 test executable while Apple Silicon runners lint both targets. A native Apple Silicon runner verifies the checksum and architecture before running the security regressions and full suite.
+The manual [CI workflow](.github/workflows/ci.yml) runs Clippy alongside the test builds. Windows x64 and Linux x64 each run both Clippy passes in release mode on a separate runner. An Intel Mac uses the Apple SDK to build the ARM64 test executable while Apple Silicon runners lint both targets. Two native Apple Silicon runners verify the checksum and architecture, then run the workflow tests and the rest of the suite in parallel. The core job also runs the security regressions.
 
 Windows x64 and Apple Silicon default to the `ci` test profile. It skips optimization of the CLI test harness, keeps optimized dependencies and uses release assertion and overflow settings. Select `release` under `windows_profile` or `macos_profile` to compare fully optimized test builds. Linux tests use `release`. Shipping builds use `dist`.
 
