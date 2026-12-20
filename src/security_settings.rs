@@ -89,10 +89,26 @@ pub(crate) fn current() -> &'static Settings {
     SETTINGS.get().unwrap_or(&DEFAULTS)
 }
 
+struct SettingsLock(std::fs::File);
+
+impl SettingsLock {
+    fn acquire(dir: &Path) -> anyhow::Result<Self> {
+        // Keep the lock separate from the file replaced by rename.
+        let file = crate::private_file::open(dir, "security.lock", true)?;
+        file.try_lock()?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for SettingsLock {
+    fn drop(&mut self) {
+        // Closing our handle alone can leave the lock held by an inherited descriptor.
+        let _ = self.0.unlock();
+    }
+}
+
 fn save(dir: &Path, original: Settings, proposed: Settings) -> anyhow::Result<()> {
-    // Keep the lock separate from the file replaced by rename.
-    let lock = crate::private_file::open(dir, "security.lock", true)?;
-    lock.try_lock()?;
+    let _lock = SettingsLock::acquire(dir)?;
     anyhow::ensure!(load(dir)? == original, "settings changed");
     crate::config::write_private_atomic(&dir.join(NAME), proposed.json().as_bytes())
 }

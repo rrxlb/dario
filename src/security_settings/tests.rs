@@ -62,11 +62,18 @@ fn private_atomic_round_trip_and_stale_writer_refusal() {
     };
     save(dir, DEFAULTS, draft).unwrap();
     assert_eq!(load(dir).unwrap(), draft);
-    assert!(save(dir, DEFAULTS, DEFAULTS).is_err());
+    assert_eq!(
+        save(dir, DEFAULTS, DEFAULTS).unwrap_err().to_string(),
+        "settings changed"
+    );
     let lock = crate::private_file::open(dir, "security.lock", true).unwrap();
     lock.try_lock().unwrap();
-    assert!(save(dir, draft, DEFAULTS).is_err());
-    drop(lock);
+    let err = save(dir, draft, DEFAULTS).unwrap_err();
+    assert!(matches!(
+        err.downcast_ref::<std::fs::TryLockError>(),
+        Some(std::fs::TryLockError::WouldBlock)
+    ));
+    lock.unlock().unwrap();
     assert_eq!(load(dir).unwrap(), draft);
     save(dir, draft, DEFAULTS).unwrap();
     let file = dir.join(NAME);
@@ -88,6 +95,18 @@ fn private_atomic_round_trip_and_stale_writer_refusal() {
         assert!(load(dir).is_err());
         assert!(save(dir, DEFAULTS, draft).is_err());
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn settings_lock_releases_even_with_a_duplicate_descriptor() {
+    let profile = Profile::new();
+    let owner = SettingsLock::acquire(&profile.0).unwrap();
+    let duplicate = owner.0.try_clone().unwrap();
+    assert!(SettingsLock::acquire(&profile.0).is_err());
+    drop(owner);
+    let _next = SettingsLock::acquire(&profile.0).unwrap();
+    drop(duplicate);
 }
 
 #[test]
