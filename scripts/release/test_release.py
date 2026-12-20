@@ -127,6 +127,27 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             verify(assets, self.version, self.commit, self.public)
 
+    def test_manifest_only_still_requires_a_signature_and_explicit_verification(self):
+        mode = ("--signing-mode", "manifest-only")
+        with self.assertRaisesRegex(SystemExit, "signing key is required"):
+            self.build(*mode)
+        with self.assertRaisesRegex(SystemExit, "Unsigned previews"):
+            self.build("--preview", *mode)
+        self.make_key(self.key)
+        assets = self.build(*mode)
+        args = (assets, self.version, self.commit, self.public)
+        with self.assertRaisesRegex(ValueError, "policy"):
+            verify(*args)
+        verify(*args, signing_mode="manifest-only")
+        notes = (self.out / "summary.md").read_text(encoding="utf-8")
+        for text in ("Manifest-only release", "Authenticode", "Apple notarization"):
+            self.assertIn(text, notes)
+        for name in ("manifest.json", "manifest.zst.json"):
+            self.assertEqual(json.loads((assets / name).read_bytes())["signingMode"], "manifest-only")
+        (assets / "manifest.zst.json.raw-sig.json").unlink()
+        with self.assertRaises(FileNotFoundError):
+            verify(*args, signing_mode="manifest-only")
+
     def test_rejects_unpinned_signing_key(self):
         self.make_key(self.key)
         self.make_key(self.root / "other.pem")
@@ -138,6 +159,8 @@ class ReleaseTests(unittest.TestCase):
         self.make_key(self.key)
         assets = self.build()
         verify(assets, self.version, self.commit, self.public)
+        with self.assertRaisesRegex(ValueError, "policy"):
+            verify(assets, self.version, self.commit, self.public, signing_mode="manifest-only")
         with self.assertRaises(ValueError):
             verify(assets, self.version, "b" * 40, self.public)
         for name in ["claude-linux-x64", "claude-win32-arm64.exe.zst", "SHA256SUMS", "manifest.json"]:

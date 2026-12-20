@@ -42,7 +42,7 @@ def check_preview(dist, output, version, commit, build_date, allow_partial=False
         doc = json.loads(manifest.read_bytes())
         if (doc["repository"] != REPOSITORY or doc["commit"] != commit or doc["version"] != version
                 or doc["buildDate"] != build_date or doc["manifestSignatureEnforcement"] != "always"
-                or set(doc["platforms"]) != platforms):
+                or doc["signingMode"] != "preview" or set(doc["platforms"]) != platforms):
             raise ValueError(f"Wrong preview metadata: {name}")
         for platform in sorted(platforms):
             binary = binary_name(platform)

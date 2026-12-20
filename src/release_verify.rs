@@ -294,6 +294,16 @@ fn check_target(version: &str, current: &str) -> Result<(), String> {
     Ok(())
 }
 
+// The updater may move to a stronger release channel. Only a binary built
+// for the manifest-only channel may install another manifest-only release.
+fn accepts_signing_mode(installed: Option<&str>, offered: Option<&str>) -> bool {
+    match offered {
+        Some("platform") => true,
+        Some("manifest-only") => installed == Some("manifest-only"),
+        _ => false,
+    }
+}
+
 fn authenticate_asset(
     bytes: &[u8],
     sidecar: &Value,
@@ -304,6 +314,9 @@ fn authenticate_asset(
 ) -> Result<VerifiedAsset, String> {
     let manifest = verify_manifest(bytes, sidecar, version, key).map_err(|error| error.to_string())?;
     let metadata: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    if !accepts_signing_mode(option_env!("DARIO_RELEASE_SIGNING_MODE"), metadata["signingMode"].as_str()) {
+        return Err("Release signing mode is missing or incompatible with this build.".into());
+    }
     let commit = metadata["commit"].as_str().unwrap_or_default();
     if manifest.enforcement.as_deref() != Some("always")
         || metadata["repository"] != "rrxlb/dario"
@@ -736,6 +749,17 @@ wL3t7A+msoV6d/Za9Hj77BnKawRQN4dBYb/8FNZVmvkDDKC+0cztmXQewR7/GF60
     }
 
     #[test]
+    fn updates_cannot_silently_drop_platform_signing() {
+        for installed in [None, Some("platform"), Some("manifest-only"), Some("preview")] {
+            assert!(accepts_signing_mode(installed, Some("platform")));
+            assert_eq!(accepts_signing_mode(installed, Some("manifest-only")), installed == Some("manifest-only"));
+            for invalid in [None, Some("preview"), Some("other")] {
+                assert!(!accepts_signing_mode(installed, invalid));
+            }
+        }
+    }
+
+    #[test]
     fn fork_updates_reject_rollback_invalid_keys_and_untrusted_metadata() {
         assert!(!valid_fork_key(""));
         assert!(!valid_fork_key(PUBLIC_KEY_PEM));
@@ -748,6 +772,7 @@ wL3t7A+msoV6d/Za9Hj77BnKawRQN4dBYb/8FNZVmvkDDKC+0cztmXQewR7/GF60
         let now = chrono::Utc::now();
         let mut data: Value = serde_json::from_slice(&manifest("2.1.400")).unwrap();
         data["repository"] = "rrxlb/dario".into();
+        data["signingMode"] = "platform".into();
         data["commit"] = "a".repeat(40).into();
         data["buildDate"] = now.to_rfc3339().into();
         let verify = |bytes: &[u8], sidecar: &Value, platform: &str| {
@@ -764,6 +789,8 @@ wL3t7A+msoV6d/Za9Hj77BnKawRQN4dBYb/8FNZVmvkDDKC+0cztmXQewR7/GF60
             ("/repository", Value::from("other/dario")),
             ("/commit", Value::Null),
             ("/manifestSignatureEnforcement", "flag".into()),
+            ("/signingMode", Value::Null),
+            ("/signingMode", "preview".into()),
             ("/buildDate", (now - chrono::Duration::days(31)).to_rfc3339().into()),
             ("/buildDate", (now + chrono::Duration::minutes(6)).to_rfc3339().into()),
             ("/platforms/darwin-arm64/binary", "claude.exe".into()),

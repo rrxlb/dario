@@ -71,6 +71,7 @@ SIDECAR_SCHEMA = 1
 SIDECAR_ALGORITHM = "RSASSA-PKCS1-v1_5-SHA512"
 PUBLIC_KEY = Path(__file__).with_name("manifest-public.pem")
 REPOSITORY = "rrxlb/dario"
+SIGNING_MODES = ("platform", "manifest-only")
 UPSTREAM_HASH = "89a24e2e18d2f8fa4627a0a47cf76c3682aef237b60d2cd115d6f5202e2e9896"
 
 
@@ -197,6 +198,7 @@ def main() -> int:
     parser.add_argument("--commit", required=True)
     parser.add_argument("--build-date", required=True, help="ISO 8601 UTC, e.g. 2026-12-04T05:05:48Z")
     parser.add_argument("--preview", action="store_true", help="unsigned build for testing only")
+    parser.add_argument("--signing-mode", choices=SIGNING_MODES, default="platform")
     parser.add_argument("--sdk-compat", type=Path, help="JSON file whose object becomes `sdkCompat`")
     parser.add_argument("--allow-partial", action="store_true", help="accept a subset of the 8 platforms")
     parser.add_argument("--zstd-level", type=int, default=19)
@@ -207,6 +209,8 @@ def main() -> int:
         parser.error(str(error))
     if args.allow_partial and not args.preview:
         raise SystemExit("Only previews may be partial")
+    if args.preview and args.signing_mode != "platform":
+        raise SystemExit("Unsigned previews cannot request manifest-only publication")
 
     present = [p for p in PLATFORMS if (args.dist / p / binary_name(p)).is_file()]
     missing = [p for p in PLATFORMS if p not in present]
@@ -272,6 +276,7 @@ def main() -> int:
             "version": args.version,
             "repository": REPOSITORY,
             "manifestSignatureEnforcement": "always",
+            "signingMode": "preview" if args.preview else args.signing_mode,
             "commit": args.commit,
             "buildDate": args.build_date,
             "platforms": platforms,
@@ -305,6 +310,13 @@ def main() -> int:
         *(f"| `{p}` | {size} | `{checksum}` |" for p, size, checksum in rows),
         "",
     ]
+    if signer is not None and args.signing_mode == "manifest-only":
+        lines[2:2] = [
+            "**Manifest-only release.** Verify the signed manifests before installation. "
+            "Windows builds lack Authenticode signatures. macOS builds lack Developer ID "
+            "signatures and Apple notarization. Your operating system may warn or block launch.",
+            "",
+        ]
     if missing:
         lines.append(f"**Partial release:** no binary for {', '.join(f'`{p}`' for p in missing)}.")
         lines.append("")

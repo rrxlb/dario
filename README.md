@@ -26,6 +26,8 @@ This [fork of Dario](https://github.com/dario-codes/dario) puts security and pri
 
 **[v2.1.347](CHANGELOG.md) is in testing.** This fork has no published binaries yet. Build from the locked dependencies with the commands below. They leave any existing `claude` command alone. Unsigned workflow artifacts are for verification only.
 
+Future [manifest-only releases](scripts/release/README.md#choose-a-signing-mode) carry signed file checksums. They lack Windows Authenticode, Apple Developer ID and notarization. If your OS blocks a download, build from source and leave your security settings intact.
+
 Install Git, Rust 1.100 or later and a C/C++ toolchain. Use Xcode Command Line Tools on macOS, GCC or Clang on Linux, or Visual Studio Build Tools with the C++ workload on Windows.
 
 ### macOS and Linux

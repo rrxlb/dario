@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 from assemble import (
-    PLATFORMS, PUBLIC_KEY, REPOSITORY, SIDECAR_ALGORITHM, SIDECAR_SCHEMA,
+    PLATFORMS, PUBLIC_KEY, REPOSITORY, SIDECAR_ALGORITHM, SIDECAR_SCHEMA, SIGNING_MODES,
     SIGNED_PREFIX, binary_name, pinned_hash, sha256_file, validate_release,
 )
 
@@ -30,7 +30,10 @@ def verified_document(path: Path, key: Path, fingerprint: str) -> dict:
     return json.loads(payload)
 
 
-def verify(assets: Path, version: str, commit: str, key: Path = PUBLIC_KEY) -> None:
+def verify(assets: Path, version: str, commit: str, key: Path = PUBLIC_KEY, *,
+           signing_mode: str = "platform") -> None:
+    if signing_mode not in SIGNING_MODES:
+        raise ValueError("Unknown release signing mode")
     fingerprint = pinned_hash(key)
     files = list(assets.iterdir())
     if any(p.is_symlink() or not p.is_file() for p in files):
@@ -41,6 +44,7 @@ def verify(assets: Path, version: str, commit: str, key: Path = PUBLIC_KEY) -> N
         doc = verified_document(assets / name, key, fingerprint)
         expected.update((name, name + ".raw-sig.json"))
         if (doc["repository"] != REPOSITORY or doc["version"] != version
+                or doc.get("signingMode") != signing_mode
                 or doc["commit"] != commit or doc["manifestSignatureEnforcement"] != "always"
                 or set(doc["platforms"]) != set(PLATFORMS)):
             raise ValueError(f"Wrong release identity, policy or platform set in {name}")
@@ -69,5 +73,6 @@ if __name__ == "__main__":
     args.add_argument("assets", type=Path)
     args.add_argument("version")
     args.add_argument("commit")
+    args.add_argument("--signing-mode", choices=SIGNING_MODES, default="platform")
     options = args.parse_args()
-    verify(options.assets, options.version, options.commit)
+    verify(options.assets, options.version, options.commit, signing_mode=options.signing_mode)

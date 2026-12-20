@@ -6,6 +6,7 @@ This fork currently supports local installation from source. Unsigned workflow p
 
 ### Security and privacy
 
+- An explicit manifest-only release mode requires authorization in the signed tag and workflow. Platform builds reject manifest-only updates. Local setup creates separate encrypted keys for tags and manifests.
 - Hardened execution checks workspace boundaries and resolved file paths. Native Windows blocks local agent commands and local MCP servers in hardened mode.
 - Network preferences support approved destinations, per-origin prompts and offline startup. Optional uploads require separate consent.
 - Profiles default to `~/.dario`. Credential routing, redirect checks and keyring handling limit where credentials can be used.

@@ -39,12 +39,14 @@ class PolicyTests(unittest.TestCase):
         env = dict(GITHUB_REPOSITORY="rrxlb/dario", GITHUB_ACTOR_ID="196592715",
                    GITHUB_TRIGGERING_ACTOR="rrxlb", GITHUB_REF=f"refs/tags/{TAG}",
                    GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF_PROTECTED="true",
-                   ALLOW_PARTIAL="false", CONFIRM_COMMIT=COMMIT)
+                   ALLOW_PARTIAL="false", CONFIRM_COMMIT=COMMIT, SIGNING_MODE="platform")
         policy.check_request(env, VERSION, COMMIT)
+        policy.check_request({**env, "SIGNING_MODE": "manifest-only"}, VERSION, COMMIT)
         for field, wrong in dict(GITHUB_REPOSITORY="other/dario", GITHUB_ACTOR_ID="1",
                                  GITHUB_TRIGGERING_ACTOR="other", GITHUB_REF="refs/heads/main",
                                  GITHUB_EVENT_NAME="push", GITHUB_REF_PROTECTED="false",
-                                 ALLOW_PARTIAL="true", CONFIRM_COMMIT=COMMIT[:8]).items():
+                                 ALLOW_PARTIAL="true", CONFIRM_COMMIT=COMMIT[:8],
+                                 SIGNING_MODE="unsigned").items():
             with self.subTest(field=field), self.assertRaises(ValueError):
                 policy.check_request({**env, field: wrong}, VERSION, COMMIT)
         with self.assertRaises(ValueError):
@@ -132,6 +134,16 @@ class PolicyTests(unittest.TestCase):
             sha = run("git", "rev-parse", "HEAD")
             run("git", "tag", "-s", TAG, "-m", "test")
             policy.verify_tag(tmp, TAG, sha, signer)
+            with self.assertRaisesRegex(ValueError, "Signing mode"):
+                policy.verify_tag(tmp, TAG, sha, signer, "manifest-only")
+            opt_in = "Dario-Signing-Mode: manifest-only"
+            run("git", "tag", "-s", "v9.8.1", "-m", "Test\n\n" + opt_in)
+            policy.verify_tag(tmp, "v9.8.1", sha, signer, "manifest-only")
+            with self.assertRaisesRegex(ValueError, "Signing mode"):
+                policy.verify_tag(tmp, "v9.8.1", sha, signer, "platform")
+            run("git", "tag", "-s", "v9.8.2", "-m", opt_in + "\n" + opt_in)
+            with self.assertRaisesRegex(ValueError, "Signing mode"):
+                policy.verify_tag(tmp, "v9.8.2", sha, signer, "manifest-only")
             with self.assertRaises(subprocess.CalledProcessError):
                 policy.verify_tag(tmp, TAG, sha, other)
             with self.assertRaises(ValueError):

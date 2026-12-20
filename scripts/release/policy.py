@@ -7,7 +7,7 @@ import re
 import subprocess
 import tempfile
 
-from assemble import PLATFORMS, PUBLIC_KEY, REPOSITORY, pinned_hash
+from assemble import PLATFORMS, PUBLIC_KEY, REPOSITORY, SIGNING_MODES, pinned_hash
 
 OWNER = "rrxlb"
 OWNER_ID = 196592715
@@ -27,6 +27,7 @@ def api(path):
 
 
 def check_request(env, version, commit):
+    require(env.get("SIGNING_MODE") in SIGNING_MODES, "Unknown signing mode")
     require(re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version),
             "Expected a stable version")
     require(re.fullmatch(r"[0-9a-f]{40}", commit) and env.get("CONFIRM_COMMIT") == commit,
@@ -94,7 +95,7 @@ def check_main(commit):
             check_preview(page["jobs"])
 
 
-def verify_tag(repo, tag, commit, key):
+def verify_tag(repo, tag, commit, key, signing_mode="platform"):
     # Git verifies the signature. Check the signed object's *internal* tag name
     # too, since a different ref can point at an otherwise valid signed object.
     require(re.fullmatch(r"(?:ssh-ed25519|sk-ssh-ed25519@openssh\.com) [A-Za-z0-9+/]+={0,2}", key),
@@ -110,6 +111,14 @@ def verify_tag(repo, tag, commit, key):
         subprocess.run(["git", "-c", f"gpg.ssh.allowedSignersFile={signers.as_posix()}",
                         "-c", "gpg.minTrustLevel=fully", "verify-tag", ref],
                        cwd=repo, check=True, capture_output=True)
+    # The workflow choice alone cannot opt a tag out of platform signing.
+    message = data.split(b"\n\n", 1)[1].split(b"-----BEGIN SSH SIGNATURE-----", 1)[0]
+    declarations = [line for line in message.splitlines()
+                    if line.lower().startswith(b"dario-signing-mode:")]
+    require(signing_mode in SIGNING_MODES and
+            ((not declarations and signing_mode == "platform") or
+             declarations == [f"Dario-Signing-Mode: {signing_mode}".encode("ascii")]),
+            "Signing mode must match the signed tag message")
 
 
 def enforce(version, commit, approved):
@@ -128,7 +137,8 @@ def enforce(version, commit, approved):
         subprocess.run(["git", "fetch", "--quiet", "--no-tags", "--depth=1",
                         f"https://github.com/{REPOSITORY}.git", f"{ref}:{ref}"],
                        cwd=tmp, check=True, timeout=60)
-        verify_tag(tmp, tag, commit, TAG_SIGNER.read_text(encoding="ascii").strip())
+        verify_tag(tmp, tag, commit, TAG_SIGNER.read_text(encoding="ascii").strip(),
+                   os.environ["SIGNING_MODE"])
 
 
 if __name__ == "__main__":
