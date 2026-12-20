@@ -49,6 +49,11 @@ const PACKED_GZ: &[(&str, &str)] = &[
 ];
 
 fn main() {
+    // Optimization and debug assertions are independent in the CI profile.
+    println!("cargo:rustc-check-cfg=cfg(unoptimized_test_frames)");
+    if std::env::var("OPT_LEVEL").as_deref() == Ok("0") {
+        println!("cargo:rustc-cfg=unoptimized_test_frames");
+    }
     // The MSVC default 1 MiB stack can overflow on the main thread before
     // Setup runs. Use the Windows CLI's PE reserve and commit sizes.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")

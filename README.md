@@ -230,7 +230,7 @@ bash scripts/test-install.sh
 bash scripts/test-security.sh
 ```
 
-The manual [CI workflow](.github/workflows/ci.yml) runs both Clippy passes on Apple Silicon while an Intel Mac with more memory builds the ARM64 test executable using the Apple SDK. A native Apple Silicon runner verifies the checksum and architecture, then runs the same security filters and the full test suite. The default `ci` profile reduces optimization for the CLI test binary. Select `release` under `macos_profile` for release optimization. Windows and Linux tests still use `release`, and shipping builds still use `dist`.
+The manual [CI workflow](.github/workflows/ci.yml) runs both Clippy passes on Apple Silicon while an Intel Mac with more memory builds the ARM64 test executable using the Apple SDK. A native Apple Silicon runner verifies the checksum and architecture, then runs the same security filters and the full test suite. The default `ci` profile skips optimization of the CLI harness while preserving release settings for dependencies. Select `release` under `macos_profile` for release optimization. Windows and Linux tests still use `release`, and shipping builds still use `dist`.
 
 Measure Apple Silicon time from the earliest ARM64 lint or build job start to the last lint or test job finish. Include the artifact transfer and runner queue between build and test. Compare runs with the same cache state and confirm both test counts.
 

@@ -8418,7 +8418,7 @@ pub(crate) fn isolated_network_test() -> std::process::Command {
     #[cfg(windows)]
     child.env("SystemRoot", std::env::var_os("SystemRoot").expect("Windows system directory"));
     // Unoptimized async test frames can exceed the default worker stack.
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, unoptimized_test_frames))]
     child.env("RUST_MIN_STACK", "33554432");
     child
 }

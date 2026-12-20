@@ -4234,7 +4234,7 @@ fn spawn_background<F, Fut>(
     };
     note_agent_task_running(&rt, &bg);
     // Unoptimized builds retain larger async frames across the nested agent loop.
-    let stack_mib = if cfg!(debug_assertions) { 32 } else { 8 };
+    let stack_mib = if cfg!(any(debug_assertions, all(test, unoptimized_test_frames))) { 32 } else { 8 };
     let _ = std::thread::Builder::new().name("claude-agent-bg".into()).stack_size(stack_mib * 1024 * 1024).spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()

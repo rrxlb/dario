@@ -104,6 +104,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 60
     env:
+      RUST_MIN_STACK: "33554432"
       TEST_EXE: ${{ github.workspace }}/target/apple-ci/claude-tests
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
