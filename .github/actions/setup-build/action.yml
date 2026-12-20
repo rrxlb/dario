@@ -25,8 +25,8 @@ inputs:
     description: Zig release from PyPI (the `ziglang` package)
     default: '0.17.1'
   cache-key:
-    description: extra cache key, so jobs building the same target differently keep separate caches
-    default: ''
+    description: Build purpose and profile for the dependency cache
+    required: true
 
 runs:
   using: composite
@@ -104,8 +104,9 @@ runs:
     - name: Restore the cargo cache
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
-        shared-key: ${{ inputs.target }}
-        key: ${{ inputs.cache-key }}
+        # rust-cache ignores 'key' when 'shared-key' is set. Include both
+        # dimensions here so a lint job cannot populate a test build's cache.
+        shared-key: ${{ inputs.target }}-${{ inputs.cache-key }}
         # Caches written on main are readable from every branch and tag;
         # caches written elsewhere are not, so only main spends cache quota.
         save-if: ${{ github.ref == 'refs/heads/main' }}
