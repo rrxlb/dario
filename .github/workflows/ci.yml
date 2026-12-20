@@ -10,6 +10,13 @@ on:
         options:
           - ci
           - release
+      windows_profile:
+        description: Cargo profile for Windows x64 tests
+        type: choice
+        default: ci
+        options:
+          - ci
+          - release
 
 permissions:
   contents: read
@@ -17,7 +24,7 @@ permissions:
 # Keep comparisons between test profiles independent. Supersede only
 # older runs of the same profile on the same ref.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.macos_profile }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.macos_profile }}-${{ inputs.windows_profile }}
   cancel-in-progress: true
 
 env:
@@ -137,15 +144,13 @@ jobs:
           HOME="$sandbox" USERPROFILE="$sandbox" CLAUDE_CONFIG_DIR="$sandbox/cfg" XDG_CONFIG_HOME="$sandbox/xdg" \
             "$TEST_EXE"
 
-  test:
-    name: test (${{ matrix.platform }})
+  native-lint:
+    name: clippy (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
-    env:
-      TEST_PROFILE: release
     strategy:
       fail-fast: false
-      matrix:
+      matrix: &native-platforms
         include:
           - platform: linux-x64
             runner: ubuntu-24.04
@@ -153,6 +158,36 @@ jobs:
           - platform: win32-x64
             runner: windows-latest
             target: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-build
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          target: ${{ matrix.target }}
+          components: clippy
+          cache-key: clippy
+
+      # The two front ends together exceed runner memory. Run them in
+      # sequence here while the test job compiles on a separate runner.
+      - name: Clippy
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo clippy --locked --release --bins
+          cargo clippy --locked --release --tests
+
+  test:
+    name: test (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    env:
+      TEST_PROFILE: ${{ matrix.platform == 'win32-x64' && inputs.windows_profile || 'release' }}
+    strategy:
+      fail-fast: false
+      matrix: *native-platforms
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -167,6 +202,10 @@ jobs:
           set -euo pipefail
           dir="$(mktemp -d "$(cygpath -u "$RUNNER_TEMP")/dario.XXXXXXXX")"
           printf 'TEMP=%s\nTMP=%s\n' "$(cygpath -aw "$dir")" "$(cygpath -aw "$dir")" >> "$GITHUB_ENV"
+          # The unoptimized harness has larger nested async frames.
+          if [[ "$TEST_PROFILE" == ci ]]; then
+            echo 'RUST_MIN_STACK=33554432' >> "$GITHUB_ENV"
+          fi
 
       - name: Verify release signing and artifact checks
         if: runner.os == 'Linux'
@@ -180,22 +219,9 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           target: ${{ matrix.target }}
-          components: clippy
-          cache-key: test
+          cache-key: ${{ env.TEST_PROFILE == 'ci' && 'test-ci' || 'test' }}
 
-      # Clippy type-checks every target (the bin and its tests), so a separate
-      # `cargo check` would only repeat it. Lints at their default levels:
-      # deny-level lints fail the job, warnings are annotated. The two targets
-      # go one after the other: each front end holds ~11 GB, so side by side
-      # they would not fit the runner even with swap.
-      - name: Clippy
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo clippy --locked --profile "$TEST_PROFILE" --bins
-          cargo clippy --locked --profile "$TEST_PROFILE" --tests
-
-      # Show cold compile time separately. Both suites reuse this binary.
+      # Report compile time separately. Both suites reuse this binary.
       - name: Compile test binary
         shell: bash
         run: |

@@ -230,9 +230,11 @@ bash scripts/test-install.sh
 bash scripts/test-security.sh
 ```
 
-The manual [CI workflow](.github/workflows/ci.yml) runs both Clippy passes on Apple Silicon while an Intel Mac with more memory builds the ARM64 test executable using the Apple SDK. A native Apple Silicon runner verifies the checksum and architecture, then runs the same security filters and the full test suite. The default `ci` profile skips optimization of the CLI harness while preserving release settings for dependencies. Select `release` under `macos_profile` for release optimization. Windows and Linux tests still use `release`, and shipping builds still use `dist`.
+The manual [CI workflow](.github/workflows/ci.yml) runs Clippy alongside the test builds. Windows x64 and Linux x64 each run both Clippy passes in release mode on a separate runner. An Intel Mac uses the Apple SDK to build the ARM64 test executable while Apple Silicon runners lint both targets. A native Apple Silicon runner verifies the checksum and architecture before running the security regressions and full suite.
 
-Measure Apple Silicon time from the earliest ARM64 lint or build job start to the last lint or test job finish. Include the artifact transfer and runner queue between build and test. Compare runs with the same cache state and confirm both test counts.
+Windows x64 and Apple Silicon default to the `ci` test profile. It skips optimization of the CLI test harness, keeps optimized dependencies and uses release assertion and overflow settings. Select `release` under `windows_profile` or `macos_profile` to compare fully optimized test builds. Linux tests use `release`. Shipping builds use `dist`.
+
+Measure total CI time from workflow dispatch to completion, including queue time. For Apple Silicon, measure from the earliest ARM64 lint or build start through the last ARM64 job finish, including the artifact transfer. Compare cache hits and check test names and outcomes for both the security and full suites.
 
 The [Security workflow](.github/workflows/security.yml) runs on pushes to `main`, weekly and on demand. It checks dependency advisories and sources, scans Git history for secrets, checks Rust code with Semgrep and Clippy, and runs the security suite on Linux. Its isolated HTTPS test uses two loopback listeners, a disposable certificate authority and synthetic credentials. See the [security test guide](tests/security/README.md) for the 12 required scenarios and instructions for replaying a fuzz run.
 
