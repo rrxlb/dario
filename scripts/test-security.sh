@@ -31,10 +31,18 @@ if [[ ${1:-} == --run ]]; then
   exit
 fi
 
+# Reuse the native Apple Silicon test executable built in a separate job.
+# Keep one filter list and the same isolated profile for both entry points.
+if [[ ${1:-} == --binary ]]; then
+  [[ $# == 2 && -x "$2" ]] || { echo "Expected one executable test binary" >&2; exit 2; }
+  suite=(bash scripts/test-security.sh --run "$2")
+else
+  suite=(cargo test --locked --bin claude "$@"
+    --config 'target."cfg(all())".runner=["bash","scripts/test-security.sh","--run"]' --)
+fi
+
 # The credential store cache and several sign-in stubs are process-wide.
-cargo test --locked --bin claude "$@" \
-  --config 'target."cfg(all())".runner=["bash","scripts/test-security.sh","--run"]' \
-  -- --test-threads=1 \
+"${suite[@]}" --test-threads=1 \
   api::security::properties:: \
   api::credential_origin:: \
   api::custom_headers_tests:: \

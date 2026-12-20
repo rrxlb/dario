@@ -29,19 +29,123 @@ env:
   MACOSX_DEPLOYMENT_TARGET: '13.0'
 
 jobs:
+
+  # Each rustc front end can use more memory than one standard ARM runner.
+  # Lint both configurations natively while building the test harness.
+  apple-lint:
+    name: clippy (darwin-arm64, ${{ matrix.scope }})
+    runs-on: macos-15
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [bins, tests]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-build
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          target: aarch64-apple-darwin
+          components: clippy
+          cache-key: ${{ inputs.macos_profile == 'ci' && 'test-ci' || 'test' }}
+      - name: Native Apple Silicon Clippy
+        env:
+          SCOPE: ${{ matrix.scope }}
+          PROFILE: ${{ inputs.macos_profile }}
+        run: cargo clippy --locked --profile "$PROFILE" "--$SCOPE"
+
+  apple-build:
+    name: compile (darwin-arm64)
+    # The Intel macOS image has 14 GB of RAM versus 7 GB on ARM.
+    # Use Apple's SDK to build for ARM64. Never run the tests on Intel.
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    outputs:
+      sha256: ${{ steps.build.outputs.sha256 }}
+      artifact: ${{ steps.build.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-build
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          target: aarch64-apple-darwin
+          cache-key: cross-macos-${{ inputs.macos_profile }}
+      - name: Verify test artifact selection
+        run: python3 -B scripts/ci/test_apple_test_binary.py
+      - name: Compile Apple Silicon test binary
+        id: build
+        env:
+          PROFILE: ${{ inputs.macos_profile }}
+        run: |
+          set -euo pipefail
+          /usr/bin/time -l cargo test --locked --profile "$PROFILE" --jobs 3 \
+            --target aarch64-apple-darwin --no-run --message-format=json-render-diagnostics \
+            > "$RUNNER_TEMP/cargo-tests.jsonl"
+          exe=$(python3 scripts/ci/apple_test_binary.py < "$RUNNER_TEMP/cargo-tests.jsonl")
+          [[ "$(lipo -archs "$exe")" == arm64 ]]
+          cp "$exe" "$RUNNER_TEMP/claude-tests"
+          echo "sha256=$(shasum -a 256 "$exe" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          echo "artifact=darwin-arm64-tests-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.build.outputs.artifact }}
+          path: ${{ runner.temp }}/claude-tests
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 1
+
+  apple-test:
+    name: test (darwin-arm64)
+    needs: apple-build
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      TEST_EXE: ${{ github.workspace }}/target/apple-ci/claude-tests
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check local installation and upgrades
+        run: bash scripts/test-install.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.apple-build.outputs.artifact }}
+          path: target/apple-ci
+      - name: Verify native host and same-run test binary
+        env:
+          EXPECTED: ${{ needs.apple-build.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == arm64 ]]
+          [[ "$(shasum -a 256 "$TEST_EXE" | cut -d ' ' -f 1)" == "$EXPECTED" ]]
+          [[ "$(lipo -archs "$TEST_EXE")" == arm64 ]]
+          chmod 700 "$TEST_EXE"
+      - name: Security regressions
+        id: security
+        run: bash scripts/test-security.sh --binary "$TEST_EXE"
+      - name: Test
+        if: ${{ !cancelled() && steps.security.outcome != 'skipped' }}
+        run: |
+          set -euo pipefail
+          sandbox="$RUNNER_TEMP/test-home"
+          mkdir -p "$sandbox/cfg" "$sandbox/xdg"
+          HOME="$sandbox" USERPROFILE="$sandbox" CLAUDE_CONFIG_DIR="$sandbox/cfg" XDG_CONFIG_HOME="$sandbox/xdg" \
+            "$TEST_EXE"
+
   test:
     name: test (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     env:
-      TEST_PROFILE: ${{ matrix.platform == 'darwin-arm64' && inputs.macos_profile || 'release' }}
+      TEST_PROFILE: release
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: darwin-arm64
-            runner: macos-15
-            target: aarch64-apple-darwin
           - platform: linux-x64
             runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
@@ -76,7 +180,7 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           target: ${{ matrix.target }}
           components: clippy
-          cache-key: ${{ env.TEST_PROFILE == 'ci' && 'test-ci' || 'test' }}
+          cache-key: test
 
       # Clippy type-checks every target (the bin and its tests), so a separate
       # `cargo check` would only repeat it. Lints at their default levels:
@@ -95,10 +199,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$TEST_PROFILE" == ci ]]; then
-            # Limit simultaneous LLVM work on the small Apple Silicon runner.
-            export CARGO_BUILD_JOBS=2
-          fi
           cargo test --locked --profile "$TEST_PROFILE" --bin claude --no-run
 
       - name: Security regressions
