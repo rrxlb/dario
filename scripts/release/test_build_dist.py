@@ -12,8 +12,12 @@ from assemble import PLATFORMS
 
 class DistributionBuildTests(unittest.TestCase):
     def test_all_targets_have_a_warning_budget(self):
+        self.assertEqual(set(build_dist.WARNING_LIMIT), set(PLATFORMS))
         for platform in PLATFORMS:
-            self.assertGreater(build_dist.WARNING_LIMIT[platform.split("-")[0]], 0)
+            limit = build_dist.WARNING_LIMIT[platform]
+            build_dist.check_warnings(platform, limit)
+            with self.assertRaisesRegex(RuntimeError, "exceeded"):
+                build_dist.check_warnings(platform, limit + 1)
 
     def test_distribution_profile_and_linux_floor_are_preserved(self):
         triple = "x86_64-unknown-linux-gnu"
@@ -59,6 +63,8 @@ class DistributionBuildTests(unittest.TestCase):
 
         self.assertEqual(read(messages), (1, 1, {"dead_code": 1}))
         self.assertEqual(output.getvalue(), "warning\nwarning\n")
+        messages[0]["target"]["name"] = "dario_html"
+        self.assertEqual(read(messages), (1, 1, {"dead_code": 2}))
         for invalid in (messages[:-1], messages[-1:], messages[:-1] + [
                 dict(reason="build-finished", success=False)]):
             with self.assertRaises(RuntimeError):

@@ -141,7 +141,6 @@ enum Mode {
     BeforeHtml,
     BeforeHead,
     InHead,
-    InHeadNoScript,
     AfterHead,
     InBody,
     Text,
@@ -450,11 +449,6 @@ impl Parser {
                 self.on_item_pop(popped, top);
             }
         }
-    }
-
-    fn pop_until_element_popped(&mut self, element: usize) {
-        let index = self.index_of(element).unwrap_or(0);
-        self.shorten_to_length(index);
     }
 
     fn index_of_tags(&self, names: &[&str]) -> Option<usize> {
@@ -1010,7 +1004,6 @@ impl Parser {
             Mode::BeforeHtml => self.token_before_html(token),
             Mode::BeforeHead => self.token_before_head(token),
             Mode::InHead => self.token_in_head(token),
-            Mode::InHeadNoScript => self.token_in_head_no_script(token),
             Mode::AfterHead => self.token_after_head(token),
             Mode::InBody | Mode::InCaption | Mode::InCell | Mode::InTemplate => self.character_in_body(token),
             Mode::Text | Mode::InSelect | Mode::InSelectInTable => self.insert_token_characters(token),
@@ -1036,7 +1029,6 @@ impl Parser {
             Mode::BeforeHtml => self.token_before_html(token),
             Mode::BeforeHead => self.token_before_head(token),
             Mode::InHead => self.token_in_head(token),
-            Mode::InHeadNoScript => self.token_in_head_no_script(token),
             Mode::AfterHead => self.token_after_head(token),
             Mode::Text => self.insert_token_characters(token),
             Mode::InTable | Mode::InTableBody | Mode::InRow => self.character_in_table(token),
@@ -1057,7 +1049,6 @@ impl Parser {
             | Mode::BeforeHtml
             | Mode::BeforeHead
             | Mode::InHead
-            | Mode::InHeadNoScript
             | Mode::AfterHead
             | Mode::InBody
             | Mode::InTable
@@ -1113,7 +1104,6 @@ impl Parser {
             Mode::BeforeHtml => self.start_tag_before_html(token),
             Mode::BeforeHead => self.start_tag_before_head(token),
             Mode::InHead => self.start_tag_in_head(token),
-            Mode::InHeadNoScript => self.start_tag_in_head_no_script(token),
             Mode::AfterHead => self.start_tag_after_head(token),
             Mode::InBody => self.start_tag_in_body(token),
             Mode::InTable => self.start_tag_in_table(token),
@@ -1152,7 +1142,6 @@ impl Parser {
             Mode::BeforeHtml => self.end_tag_before_html(token),
             Mode::BeforeHead => self.end_tag_before_head(token),
             Mode::InHead => self.end_tag_in_head(token),
-            Mode::InHeadNoScript => self.end_tag_in_head_no_script(token),
             Mode::AfterHead => self.end_tag_after_head(token),
             Mode::InBody => self.end_tag_in_body(token),
             Mode::Text => self.end_tag_in_text(),
@@ -1180,7 +1169,6 @@ impl Parser {
             Mode::BeforeHtml => self.token_before_html(token),
             Mode::BeforeHead => self.token_before_head(token),
             Mode::InHead => self.token_in_head(token),
-            Mode::InHeadNoScript => self.token_in_head_no_script(token),
             Mode::AfterHead => self.token_after_head(token),
             Mode::InBody
             | Mode::InTable
@@ -1215,7 +1203,6 @@ impl Parser {
         }
         match self.mode {
             Mode::InHead
-            | Mode::InHeadNoScript
             | Mode::AfterHead
             | Mode::Text
             | Mode::InColumnGroup
@@ -1500,32 +1487,6 @@ impl Parser {
     fn token_in_head(&mut self, token: &mut Token) {
         self.pop();
         self.mode = Mode::AfterHead;
-        self.process_token(token);
-    }
-
-    fn start_tag_in_head_no_script(&mut self, token: &mut Token) {
-        match tname(token) {
-            "html" => self.start_tag_in_body(token),
-            "basefont" | "bgsound" | "head" | "link" | "meta" | "noframes" | "style" => self.start_tag_in_head(token),
-            "noscript" => {}
-            _ => self.token_in_head_no_script(token),
-        }
-    }
-
-    fn end_tag_in_head_no_script(&mut self, token: &mut Token) {
-        match tname(token) {
-            "noscript" => {
-                self.pop();
-                self.mode = Mode::InHead;
-            }
-            "br" => self.token_in_head_no_script(token),
-            _ => {}
-        }
-    }
-
-    fn token_in_head_no_script(&mut self, token: &mut Token) {
-        self.pop();
-        self.mode = Mode::InHead;
         self.process_token(token);
     }
 

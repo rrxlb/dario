@@ -64,6 +64,7 @@ jobs:
       commit: ${{ steps.meta.outputs.commit }}
       build_date: ${{ steps.meta.outputs.build_date }}
       matrix: ${{ steps.plan.outputs.matrix }}
+      native_matrix: ${{ steps.plan.outputs.native_matrix }}
       npm: ${{ steps.npm.outputs.npm }}
       npm_package: ${{ steps.npm.outputs.package }}
     steps:
@@ -143,6 +144,8 @@ jobs:
               {"platform": "win32-arm64", "runner": "windows-11-arm", "target": "aarch64-pc-windows-msvc"},
           ]
           print("matrix=" + json.dumps({"include": all_targets}, separators=(",", ":")))
+          native = [t for t in all_targets if t["platform"] != "darwin-arm64"]
+          print("native_matrix=" + json.dumps({"include": native}, separators=(",", ":")))
           PY
 
   build:
@@ -154,7 +157,7 @@ jobs:
     timeout-minutes: 180
     strategy:
       fail-fast: false
-      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+      matrix: ${{ fromJson(needs.prepare.outputs.native_matrix) }}
     env:
       PLATFORM: ${{ matrix.platform }}
       TARGET: ${{ matrix.target }}
@@ -164,30 +167,31 @@ jobs:
       CLAUDE_RUST_RELEASES_URL: ${{ needs.prepare.outputs.publish == 'true' && 'https://github.com/rrxlb/dario/releases' || '' }}
       DARIO_RELEASE_SIGNING_MODE: ${{ inputs.publish && inputs.signing_mode || 'preview' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout-build
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.commit }}
           persist-credentials: false
 
-      - uses: ./.github/actions/setup-build
+      - &setup-dist
+        uses: ./.github/actions/setup-build
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          target: ${{ matrix.target }}
+          target: ${{ env.TARGET }}
           zig: ${{ env.ZIG }}
-          cache-key: dist
+          # Keep the distribution cache isolated from lint and test profiles.
+          cache-key: dist-${{ env.GLIBC || 'native' }}-${{ env.CARGO_PROFILE_DIST_LTO || 'fat' }}-${{ hashFiles('.cargo/config.toml', '.github/actions/setup-build/action.yml') }}
 
-      - name: Build
+      - &compile-dist
+        name: Build
         shell: bash
         run: |
           set -euo pipefail
-          if [ "$PLATFORM" = darwin-arm64 ]; then
-            export CARGO_PROFILE_DIST_LTO=thin
-          fi
-          if [ "$ZIG" = true ]; then
-            cargo-zigbuild zigbuild --locked --profile dist --bin claude --target "$TARGET${GLIBC:+.$GLIBC}"
-          else
-            cargo build --locked --profile dist --bin claude --target "$TARGET"
-          fi
+          python=python3
+          if [ "$RUNNER_OS" = Windows ]; then python=python; fi
+          args=(--platform "$PLATFORM" --target "$TARGET")
+          if [ "$ZIG" = true ]; then args+=(--zig --glibc "$GLIBC"); fi
+          "$python" -B scripts/release/build_dist.py "${args[@]}"
           mkdir -p "stage/bin/$PLATFORM"
           cp "target/$TARGET/dist/$BIN_NAME" "stage/bin/$PLATFORM/$BIN_NAME"
 
@@ -208,7 +212,8 @@ jobs:
             echo "::error::$PLATFORM binary is not statically linked"; exit 1
           fi
 
-      - name: Exercise the native installer and security policy
+      - &smoke-dist
+        name: Exercise the native installer and security policy
         shell: bash
         env:
           CARGO_VERSION: ${{ needs.prepare.outputs.version }}
@@ -218,16 +223,98 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then python=python; fi
           "$python" -B scripts/release/smoke.py "stage/bin/$PLATFORM/$BIN_NAME" "$CARGO_VERSION"
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - &measure-dist
+        name: Measure preview startup and peak memory
+        if: ${{ !inputs.publish }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python=python3
+          if [ "$RUNNER_OS" = Windows ]; then python=python; fi
+          "$python" -B scripts/bench_runtime.py "stage/bin/$PLATFORM/$BIN_NAME" --runs 7 | tee "$RUNNER_TEMP/runtime.tsv"
+          {
+            echo '### Local CLI benchmark (median of seven launches)'
+            echo '~~~'
+            cat "$RUNNER_TEMP/runtime.tsv"
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - &upload-unsigned
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: unsigned-${{ matrix.platform }}
+          name: unsigned-${{ env.PLATFORM }}
           path: stage
           if-no-files-found: error
           retention-days: 2
 
+  # The Intel Mac has twice the RAM of the native ARM runner. Keep the
+  # original ARM64 shipping profile and run every executable check on ARM.
+  compile-arm:
+    name: compile (darwin-arm64)
+    needs: prepare
+    runs-on: macos-15-intel
+    timeout-minutes: 180
+    outputs:
+      sha256: ${{ steps.digest.outputs.sha256 }}
+    env:
+      PLATFORM: darwin-arm64
+      TARGET: aarch64-apple-darwin
+      ZIG: 'false'
+      BIN_NAME: claude
+      CARGO_PROFILE_DIST_LTO: thin
+      CLAUDE_RUST_RELEASES_URL: ${{ needs.prepare.outputs.publish == 'true' && 'https://github.com/rrxlb/dario/releases' || '' }}
+      DARIO_RELEASE_SIGNING_MODE: ${{ inputs.publish && inputs.signing_mode || 'preview' }}
+    steps:
+      - *checkout-build
+      - *setup-dist
+      - *compile-dist
+      - name: Record the ARM64 executable digest
+        id: digest
+        run: |
+          set -euo pipefail
+          bin=stage/bin/darwin-arm64/claude
+          test "$(lipo -archs "$bin")" = arm64
+          echo "sha256=$(shasum -a 256 "$bin" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: untested-darwin-arm64
+          path: stage/bin/darwin-arm64/claude
+          if-no-files-found: error
+          retention-days: 2
+
+  native-arm:
+    name: build (darwin-arm64)
+    needs: [prepare, compile-arm]
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      PLATFORM: darwin-arm64
+      BIN_NAME: claude
+    steps:
+      - *checkout-build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: untested-darwin-arm64
+          path: stage/bin/darwin-arm64
+      - name: Verify the same-run executable before starting it
+        env:
+          EXPECTED: ${{ needs.compile-arm.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          bin=stage/bin/darwin-arm64/claude
+          test "$(uname -m)" = arm64
+          test -f "$bin" && test ! -L "$bin" || exit 1
+          test "$(lipo -archs "$bin")" = arm64
+          [[ "$EXPECTED" =~ ^[a-f0-9]{64}$ ]]
+          test "$(shasum -a 256 "$bin" | cut -d ' ' -f 1)" = "$EXPECTED"
+          chmod 755 "$bin"
+      - *smoke-dist
+      - *measure-dist
+      - *upload-unsigned
+
   authorize:
     name: Confirm owner approval before signing
-    needs: [prepare, build]
+    needs: [prepare, build, native-arm]
     if: needs.prepare.outputs.publish == 'true'
     environment: release
     runs-on: ubuntu-24.04
@@ -387,13 +474,15 @@ jobs:
 
   assemble:
     name: assemble
-    needs: [prepare, build, authorize, sign]
+    needs: [prepare, build, native-arm, authorize, sign]
     if: >-
       !cancelled() && needs.prepare.result == 'success' &&
-      ((inputs.publish && needs.build.result == 'success' && needs.authorize.result == 'success' &&
+      ((inputs.publish && needs.build.result == 'success' && needs.native-arm.result == 'success' &&
+        needs.authorize.result == 'success' &&
         ((inputs.signing_mode == 'platform' && needs.sign.result == 'success') ||
          (inputs.signing_mode == 'manifest-only' && needs.sign.result == 'skipped'))) ||
-      (!inputs.publish && (inputs.allow_partial || needs.build.result == 'success')))
+      (!inputs.publish && (inputs.allow_partial ||
+        (needs.build.result == 'success' && needs.native-arm.result == 'success'))))
     runs-on: ubuntu-24.04
     environment: ${{ inputs.publish && 'release' || 'preview' }}
     env:

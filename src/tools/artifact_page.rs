@@ -2053,6 +2053,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn artifact_parser_keeps_head_noscript_contents_as_raw_text() {
+        let dom = html5::parse("<head><noscript><link href='hidden'></noscript><meta charset='utf-8'></head>");
+        let names: Vec<_> = (0..dom.nodes.len()).map(|i| dom.name(i)).collect();
+        assert!(names.contains(&"noscript"));
+        assert!(!names.contains(&"link"));
+        assert!(names.contains(&"meta"));
+    }
+
+    #[test]
     fn artifact_parser_preserves_unicode_offsets_and_decodes_entities() {
         let source = "🦀<div title='a&amp;b'>text</div>";
         let dom = html5::parse(source);

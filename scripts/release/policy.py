@@ -71,7 +71,9 @@ def check_approval(reviews, environment_id):
 
 
 def check_preview(jobs):
-    expected = {"prepare", "assemble"} | {f"build ({platform})" for platform in PLATFORMS}
+    expected = {"prepare", "compile (darwin-arm64)", "assemble"} | {
+        f"build ({platform})" for platform in PLATFORMS
+    }
     successful = {job["name"] for job in jobs if job["conclusion"] == "success"}
     require(successful == expected and all(j["conclusion"] in ("success", "skipped") for j in jobs),
             "The latest main preview must successfully build and assemble all eight platforms")

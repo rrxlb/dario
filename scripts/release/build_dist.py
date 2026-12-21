@@ -11,9 +11,15 @@ import time
 
 from assemble import PLATFORMS
 
-# Pinned compiler, production binary only. Never count dependency diagnostics
-# against the CLI. Tighten these ceilings as the remaining warnings are fixed.
-WARNING_LIMIT = {"win32": 960, "linux": 870, "darwin": 870}
+# Pinned compiler, production CLI and its internal libraries. Exclude vendor
+# diagnostics from the budget but always emit them to the build log.
+INTERNAL_TARGETS = {"claude", "dario_html", "dario_unicode"}
+WARNING_LIMIT = {
+    "win32-x64": 936, "win32-arm64": 936,
+    "darwin-x64": 840, "darwin-arm64": 840,
+    "linux-x64": 814, "linux-arm64": 814,
+    "linux-x64-musl": 816, "linux-arm64-musl": 816,
+}
 
 
 def command(target, zig, glibc, units=None):
@@ -39,7 +45,7 @@ def summarize(messages, binary, diagnostics):
             diagnostic = message["message"]
             if diagnostic.get("rendered"):
                 diagnostics.write(diagnostic["rendered"])
-            if message["target"]["name"] == "claude" and diagnostic["level"] == "warning":
+            if message["target"]["name"] in INTERNAL_TARGETS and diagnostic["level"] == "warning":
                 code = diagnostic.get("code") or {}
                 warnings[code.get("code", "other")] += 1
         elif reason == "compiler-artifact":
@@ -55,6 +61,12 @@ def summarize(messages, binary, diagnostics):
     if not found or not finished:
         raise RuntimeError("Missing successful Cargo build for the expected distribution executable")
     return compiled, reused, warnings
+
+
+def check_warnings(platform, count):
+    excess = count - WARNING_LIMIT[platform]
+    if excess > 0:
+        raise RuntimeError(f"CLI warnings exceeded the {platform} limit by {excess}")
 
 
 def build(args):
@@ -77,7 +89,7 @@ def build(args):
         compiled, reused, warnings = summarize(messages, binary, sys.stderr)
     elapsed = time.monotonic() - start
     count = sum(warnings.values())
-    limit = WARNING_LIMIT[args.platform.split("-")[0]]
+    limit = WARNING_LIMIT[args.platform]
     report = [
         f"### Distribution build ({args.platform})",
         f"- Build time {elapsed:.1f} s",
@@ -95,8 +107,7 @@ def build(args):
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
             summary.write(text)
-    if count > limit:
-        raise RuntimeError(f"CLI warnings exceeded the {args.platform} limit by {count - limit}")
+    check_warnings(args.platform, count)
 
 
 if __name__ == "__main__":

@@ -15,6 +15,14 @@ To compare builds, pass a saved baseline executable followed by the new one. The
 
 Each sample starts a new process with a warm file cache. The benchmark uses a temporary profile and an 8,000-row synthetic audit log. It covers help, version and security commands. It does not measure interactive prompt readiness or model inference.
 
+## Measuring release builds
+
+Use the [release rehearsal](../scripts/release/README.md#rehearse-without-publishing) for end-to-end validation. Measure dispatch through successful assembly, including runner queues, cache transfers, all native checks and artifact uploads. The longest parallel build determines the earliest possible assembly start. Compare the macOS ARM64 compile and native verification jobs together.
+
+Each release build reports elapsed time, Cargo artifacts reused and rebuilt, executable bytes and compiler diagnostics. Unix jobs also report the child process memory high-water mark. The platform-specific warning limits in [build_dist.py](../scripts/release/build_dist.py) cover the CLI and the two internal libraries. Keep third-party diagnostics visible and lower the limits as warnings are resolved. Previews measure seven fresh launches per command on each native system.
+
+The separate [Distribution benchmark](../.github/workflows/dist-benchmark.yml) workflow compares ThinLTO configurations on both native Macs. It uses an isolated dependency cache and uploads only Cargo timing reports, retained for three days. It has no signing or publishing step and cannot qualify a release. Compare identical toolchains, record cold versus warm cache results, and review startup time, memory and binary size before changing distribution settings.
+
 ## Testing
 
 Run these checks from the repository root with Bash or Git Bash. The installer test uses a temporary directory and leaves your PATH alone. On Windows it requires PowerShell 7 (`pwsh.exe`). The security regression suite uses a temporary profile. It covers security settings, network approvals, offline startup, upload consent, Git history scanning, audit log privacy, launch policy, workspace boundaries, plugin and MCP approvals, credential routing, storage failures, redirects, SDK log redaction and release verification.

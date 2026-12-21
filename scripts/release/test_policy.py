@@ -30,7 +30,7 @@ def tag_only():
 
 
 def builds():
-    names = ["prepare", "assemble"] + [f"build ({p})" for p in policy.PLATFORMS]
+    names = ["prepare", "compile (darwin-arm64)", "assemble"] + [f"build ({p})" for p in policy.PLATFORMS]
     return [dict(name=name, conclusion="success") for name in names]
 
 
@@ -81,6 +81,9 @@ class PolicyTests(unittest.TestCase):
     def test_preview_requires_all_builds_and_no_publication(self):
         jobs = builds()
         policy.check_preview(jobs + [dict(name="GitHub Release", conclusion="skipped")])
+        for required in ("compile (darwin-arm64)", "build (darwin-arm64)"):
+            with self.subTest(required=required), self.assertRaises(ValueError):
+                policy.check_preview([j for j in jobs if j["name"] != required])
         for invalid in [jobs[:-1], jobs[1:], jobs + [dict(name="sign", conclusion="success")],
                         jobs + [dict(name="test", conclusion="failure")]]:
             with self.assertRaises(ValueError):

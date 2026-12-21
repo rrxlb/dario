@@ -22,7 +22,9 @@ gh workflow run release.yml --repo rrxlb/dario --ref main \
   -f publish=false -f allow_partial=false -f npm=false
 ```
 
-Each of the eight native builds checks installation, failed replacement, upgrade, offline restrictions, policy recovery and removal. The assembler checks decompression, both artifact layouts, the original binaries, manifests and `SHA256SUMS`. The preview uses read-only permissions and skips release approval, signing, GitHub publication and npm. Unsigned artifacts are for testing only. A partial preview cannot qualify with missing builds.
+All eight platforms run native checks for installation, failed replacement, upgrade, offline restrictions, policy recovery and removal. The Apple Silicon binary compiles on an Intel Mac with more memory, using the ARM64 target and the existing ThinLTO profile. A native Apple Silicon job checks the host, architecture and SHA-256 from that same workflow run before executing the binary. The temporary `untested-darwin-arm64` artifact is ineligible for assembly. The native job uploads the verified binary as `unsigned-darwin-arm64` only after its checks pass.
+
+The assembler checks decompression, both artifact layouts, the original binaries, manifests and `SHA256SUMS`. The preview uses read-only permissions and skips release approval, signing, GitHub publication and npm. Unsigned artifacts are for testing only. A partial preview cannot qualify with missing builds.
 
 To exercise a genuine version change locally, use two trusted builds from separate checkouts. The harness installs in a temporary directory and isolates the profile.
 
